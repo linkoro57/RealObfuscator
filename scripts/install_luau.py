@@ -1,5 +1,6 @@
 """Install the pinned official Luau CLI used by differential tests."""
 from pathlib import Path
+import os
 import platform
 import urllib.request
 import zipfile
@@ -18,3 +19,7 @@ for name in ("luau", "luau-compile"):
     destination.write_bytes(archive.read(name))
     destination.chmod(0o755)
 print(f"Installed Luau {VERSION} in {target}")
+if github_env := os.environ.get("GITHUB_ENV"):
+    with open(github_env, "a", encoding="utf-8") as environment:
+        binary = "luau.exe" if system == "windows" else "luau"
+        print(f"LUAU_BIN={target / binary}", file=environment)
