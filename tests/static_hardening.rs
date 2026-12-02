@@ -29,7 +29,7 @@ fn runtime() -> Option<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/runtime/0.741")
+                .join("tests/runtime/0.748")
                 .join(if cfg!(windows) { "luau.exe" } else { "luau" })
         });
     if path.is_file() {

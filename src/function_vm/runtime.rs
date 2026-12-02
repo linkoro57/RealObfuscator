@@ -12,14 +12,47 @@ pub(super) fn runtime(
     decoder: &str,
 ) -> String {
     let mut source = include_str!("runtime.luau").to_owned();
+    let cached = config.vm_predecode_bytecode;
+    let cached_aliases = if cached {
+        let entries = codes
+            .iter()
+            .enumerate()
+            .flat_map(|(logical, (_, ids))| {
+                ids.iter().map(move |id| {
+                    let roles = super::wire::operands(*id);
+                    format!(
+                        "[{id}]={{{},{},{},{}}}",
+                        logical + 1,
+                        roles[0] + 1,
+                        roles[1] + 1,
+                        roles[2] + 1
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("local cachedAliases={{{entries}}}")
+    } else {
+        String::new()
+    };
+    source = source.replace("__CACHED_ALIASES__", &cached_aliases);
     let invocation = |nested_execution| {
         let mut handlers = Vec::new();
-        for (op, ids) in codes {
-            for id in ids {
+        if cached {
+            for (logical, (op, _)) in codes.iter().enumerate() {
                 handlers.push((
-                    *id,
-                    alias_handler(op, *id, nested_execution, config.vm_bind_strings),
+                    logical as u32 + 1,
+                    handler(op, nested_execution, config.vm_bind_strings),
                 ));
+            }
+        } else {
+            for (op, ids) in codes {
+                for id in ids {
+                    handlers.push((
+                        *id,
+                        alias_handler(op, *id, nested_execution, config.vm_bind_strings),
+                    ));
+                }
             }
         }
         handlers.sort_unstable_by_key(|(id, _)| *id);
@@ -181,9 +214,10 @@ fn handler(op: &Op, nested_execution: bool, bind_strings: bool) -> String {
         Op::Jump => "pc=a",
         Op::JumpFalse => "if not r[a]then pc=b end",
         Op::JumpTrue => "if r[a]then pc=b end",
-        Op::ForCheck => "local state=r[b];r[a]=(state[3]>0 and state[1]<=state[2])or(state[3]<=0 and state[1]>=state[2])",
-        Op::ForPrepare => "local state=r[a];for _=state[1],state[2],state[3] do break end;state[1]*=1;state[2]*=1;state[3]*=1",
-        Op::ForNext => "r[a][1]+=r[a][3]",
+        Op::ForCheckCell => "local state=r[a];local idx=state[1];if (if state[4] then idx<=state[2] else state[2]<=idx) then r[c]={idx} else pc=b end",
+        Op::ForCheckValue => "local state=r[a];local idx=state[1];if (if state[4] then idx<=state[2] else state[2]<=idx) then r[c]=idx else pc=b end",
+        Op::ForPrepare => "local state=r[a];for _=state[1],state[2],state[3] do break end;state[1]*=1;state[2]*=1;state[3]*=1;state[4]=state[3]>0",
+        Op::ForNextJump => "r[a][1]+=r[a][3];pc=b",
         Op::Format => "r[a]=formatValues(unpackValues(r[b],1,r[b].n))",
         Op::Native => "if c==0 then r[a]=external[b](r,unpackValues(varargs,1,varargs.n))else r[a]=packValues(external[b](r,unpackValues(varargs,1,varargs.n)))end",
         Op::GenericFor if nested_execution => "local signal,result=external[b](r,function()return execute(a)end,unpackValues(varargs,1,varargs.n));if signal==2 then return signal,result end;pc=c",

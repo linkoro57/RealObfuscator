@@ -77,14 +77,16 @@ pub(super) fn compile(
     // Cells are needed only when a bridge can retain or access the register map.
     // Pure VM bodies keep bindings directly in registers: the same instruction
     // positions and branch targets, without per-binding table allocations.
-    if !compiler
+    let needs_cells = compiler
         .code
         .iter()
-        .any(|instruction| matches!(instruction.op, Op::Closure | Op::Native | Op::GenericFor))
-    {
+        .any(|instruction| matches!(instruction.op, Op::Closure | Op::Native | Op::GenericFor));
+    if !needs_cells {
         for instruction in &mut compiler.code {
             if matches!(instruction.op, Op::Bind | Op::CellGet | Op::CellSet) {
                 instruction.op = Op::Move;
+            } else if instruction.op == Op::ForCheckCell {
+                instruction.op = Op::ForCheckValue;
             }
         }
     }
@@ -716,17 +718,12 @@ impl Compiler {
                     self.scopes.push(HashMap::new());
                     let index = self.bind(statement.get_identifier().get_name());
                     let start = self.code.len();
-                    let condition = self.reg();
-                    self.emit(Op::ForCheck, condition, state, 0);
-                    let end = self.emit(Op::JumpFalse, condition, 0, 0);
-                    let value = self.reg();
-                    self.emit(Op::Item, value, state, 1);
-                    self.emit(Op::Bind, index, value, 0);
+                    let end = self.emit(Op::ForCheckCell, state, 0, index);
                     self.loops.push(Loop::default());
                     self.block(statement.get_block(), true)?;
                     let continuation = self.code.len();
-                    self.emit(Op::ForNext, state, 0, 0);
-                    self.emit(Op::Jump, start as u32, 0, 0);
+                    self.emit(Op::ForNextJump, state, start as u32, 0);
+                    self.fused += 3;
                     self.patch(end, self.code.len());
                     self.finish_loop(continuation);
                     self.scopes.pop();
@@ -804,6 +801,16 @@ impl Compiler {
                     self.emit(Op::Bind, register, nil, 0);
                     let mut expression = FunctionExpression::default();
                     expression.set_variadic(function.is_variadic());
+                    *expression.mutate_attributes() = function.attributes().clone();
+                    if let Some(variadic_type) = function.get_variadic_type() {
+                        expression.set_variadic_type(variadic_type.clone());
+                    }
+                    if let Some(return_type) = function.get_return_type() {
+                        expression.set_return_type(return_type.clone());
+                    }
+                    if let Some(generics) = function.get_generic_parameters() {
+                        expression.set_generic_parameters(generics.clone());
+                    }
                     *expression.mutate_parameters() = function.get_parameters().clone();
                     *expression.mutate_block() = function.get_block().clone();
                     let value = self.closure(&expression)?;

@@ -53,7 +53,11 @@ pub(super) fn descriptor(
                     seed ^ multiplier ^ instruction.b.wrapping_mul(65599) ^ positions[logical];
             }
             Op::Jump => words[1] = positions[instruction.a as usize],
-            Op::JumpFalse | Op::JumpTrue => words[2] = positions[instruction.b as usize],
+            Op::JumpFalse
+            | Op::JumpTrue
+            | Op::ForCheckCell
+            | Op::ForCheckValue
+            | Op::ForNextJump => words[2] = positions[instruction.b as usize],
             Op::GenericFor => {
                 words[1] = positions[instruction.a as usize];
                 words[3] = positions[instruction.c as usize];

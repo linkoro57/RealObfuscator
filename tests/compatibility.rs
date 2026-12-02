@@ -1,5 +1,5 @@
 //! Differential regressions for real frontend and runtime compatibility failures.
-use realobfuscator::{ObfuscationConfig, Obfuscator, ProtectionLevel};
+use realobfuscator::{ObfuscationConfig, Obfuscator, Preset, ProtectionLevel};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -34,7 +34,7 @@ fn runtime() -> Option<PathBuf> {
         return Some(path);
     }
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/runtime/0.741")
+        .join("tests/runtime/0.748")
         .join(if cfg!(windows) { "luau.exe" } else { "luau" });
     if path.is_file() {
         Some(path)
@@ -87,6 +87,65 @@ fn configs(seed: u64) -> Vec<ObfuscationConfig> {
         ObfuscationConfig::hardened().with_seed(seed),
     ]
 }
+#[test]
+fn source_macros_preserve_native_closures_and_respect_lexical_scope() {
+    let Some(runtime) = runtime() else { return };
+    let workspace = Workspace::new();
+    let source = r#"--!ro:macros
+if not RO_OBFUSCATED then error('development branch') end
+local n = 4
+local function regular(i) return i + 2 end
+local native = CTN_NO_VIRTUALIZE(function(i)
+    local function inner(x) return x + i end
+    n += 1
+    n += 2
+    n -= 2
+    return inner(n)
+end)
+local function shadows(RO_LINE, RO_OBFUSCATED) return RO_LINE, RO_OBFUSCATED end
+print(RO_OBFUSCATED, RO_LINE, native(3), regular(4), shadows("local", false))
+"#;
+    for preset in [
+        Preset::Light,
+        Preset::Endorser,
+        Preset::Advanced,
+        Preset::Maximum,
+    ] {
+        let output = Obfuscator::new(preset.config().with_seed(42))
+            .obfuscate_with_report(source)
+            .unwrap();
+        assert_eq!(output.report.macros_expanded, 4);
+        assert_eq!(output.report.macro_native_functions, 1);
+        assert_eq!(output.report.flattened_regions, 0);
+        assert!(!output.code.contains("CTN_NO_VIRTUALIZE"));
+        assert!(!output.code.contains("development branch"));
+        if preset == Preset::Maximum {
+            assert_eq!(output.report.vm_functions, 2);
+            assert_eq!(
+                output.report.vm_fallback_reasons.get("native macro"),
+                Some(&1)
+            );
+        }
+        let path = workspace.0.join("macro.luau");
+        fs::write(&path, output.code).unwrap();
+        let actual = run(&runtime, &path);
+        assert!(
+            actual.status.success(),
+            "{}",
+            String::from_utf8_lossy(&actual.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&actual.stdout).trim(),
+            "true\t13\t8\t6\tlocal\tfalse"
+        );
+    }
+
+    let mut strict = Preset::Maximum.config().with_seed(42);
+    strict.require_function_vm = true;
+    let error = Obfuscator::new(strict).obfuscate(source).unwrap_err();
+    assert!(error.0.contains("native macro"));
+}
+
 fn equivalent(
     runtime: &Path,
     workspace: &Workspace,
@@ -138,6 +197,9 @@ fn numeric_for_coercion_freezes_values_and_preserves_signed_zero() {
             for i='1','4',step do n+=1;if n>4 then break end end
             print(n)
         end
+        local n=0
+        for i=4,1,0/0 do n+=1;break end
+        print(n)
         for _,args in {{'bad',2,1},{1,'bad',1},{1,2,'bad'},{false,2,1},{1,{},1}}do
             print(pcall(function()for i=args[1],args[2],args[3]do break end end))
         end
@@ -149,7 +211,9 @@ fn numeric_for_coercion_freezes_values_and_preserves_signed_zero() {
         "local ok=pcall(function()for i=args[1],args[2],args[3]do break end end);print(ok)",
     );
     for seed in [0, 42] {
-        equivalent(&runtime, &workspace, source.as_bytes(), configs(seed));
+        let mut profiles = configs(seed);
+        profiles.push(Preset::Maximum.config().with_seed(seed));
+        equivalent(&runtime, &workspace, source.as_bytes(), profiles);
     }
 }
 
@@ -221,7 +285,23 @@ fn helper_scope_keeps_near_limit_native_chunks_compilable() {
         .with_level(ProtectionLevel::Maximum)
         .with_seed(42);
     native.wrap_in_iife = true;
-    equivalent(&runtime, &workspace, source.as_bytes(), vec![native]);
+    let mut profiles = vec![native];
+    for preset in [
+        Preset::Light,
+        Preset::Endorser,
+        Preset::Advanced,
+        Preset::Maximum,
+    ] {
+        let config = preset.config().with_seed(42);
+        let output = Obfuscator::new(config.clone())
+            .obfuscate_with_report(&source)
+            .unwrap();
+        if preset != Preset::Maximum {
+            assert!(output.report.compatibility_fallback.is_some());
+        }
+        profiles.push(config);
+    }
+    equivalent(&runtime, &workspace, source.as_bytes(), profiles);
 }
 
 #[test]
@@ -267,7 +347,24 @@ fn recursive_functions_do_not_inherit_other_prototypes_iteration_frames() {
     let source=b"local function deep(n)if n>0 then return deep(n-1)else return 101 end end;for _,value in {1,2}do print(value)end;print(deep(10000))";
     let mut config = ObfuscationConfig::hardened().with_seed(42);
     config.vm_predecode_bytecode = true;
-    equivalent(&runtime, &workspace, source, vec![config]);
+    equivalent(
+        &runtime,
+        &workspace,
+        source,
+        vec![config, Preset::Maximum.config().with_seed(42)],
+    );
+    let typed = std::str::from_utf8(source)
+        .unwrap()
+        .replace("deep(n)", "deep(n:number):number ");
+    let maximum = Preset::Maximum.config().with_seed(42);
+    let output = Obfuscator::new(maximum.clone())
+        .obfuscate_with_report(&typed)
+        .unwrap();
+    assert!(output
+        .report
+        .vm_fallback_reasons
+        .contains_key("preserved function signature"));
+    equivalent(&runtime, &workspace, typed.as_bytes(), vec![maximum]);
 }
 
 #[test]

@@ -102,6 +102,51 @@ pub enum DeadCodeDensity {
     High,
 }
 
+/// Public profiles shared by the CLI and the browser.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preset {
+    #[default]
+    Light,
+    Endorser,
+    Advanced,
+    Maximum,
+}
+
+impl Preset {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "light" => Some(Self::Light),
+            "endorser" => Some(Self::Endorser),
+            "advanced" => Some(Self::Advanced),
+            "maximum" => Some(Self::Maximum),
+            _ => None,
+        }
+    }
+
+    pub fn config(self) -> ObfuscationConfig {
+        let mut config = match self {
+            Self::Light | Self::Endorser => ObfuscationConfig::lightweight(),
+            Self::Advanced => ObfuscationConfig::default().with_level(ProtectionLevel::Maximum),
+            Self::Maximum => ObfuscationConfig::compatible(),
+        };
+        if self == Self::Endorser {
+            config.string_decode_mode = "lazy".into();
+            config.split_strings = true;
+            config.obfuscate_numbers = true;
+            config.anti_tamper = true;
+        }
+        if self == Self::Maximum {
+            config.require_bound_strings = false;
+            config.vm_literal_programs = false;
+            config.vm_predecode_bytecode = true;
+            config.control_flow_flatten = false;
+        }
+        config.strip_types = false;
+        config.compatibility_fallback = true;
+        config
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ObfuscationConfig {
     /// Conservatively simplify source literals and unreachable control flow.
@@ -154,6 +199,7 @@ pub struct ObfuscationConfig {
     pub strip_types: bool,
     pub build_id: String,
     pub(crate) rng: Rng,
+    pub(crate) compatibility_fallback: bool,
 }
 
 impl Default for ObfuscationConfig {
@@ -202,6 +248,7 @@ impl Default for ObfuscationConfig {
             strip_types: true,
             build_id,
             rng: Rng::new(seed),
+            compatibility_fallback: false,
         }
     }
 }

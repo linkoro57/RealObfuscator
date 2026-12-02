@@ -2,6 +2,7 @@
 //! The experimental VM executes statement handlers, not arbitrary Luau bytecode.
 use crate::{
     config::{DeadCodeDensity, ObfuscationConfig},
+    macros,
     names::Names,
     obfuscator::ObfuscationReport,
     syntax,
@@ -29,7 +30,7 @@ impl NodePostVisitor<ControlFlow<'_>> for ControlVisitor {
     fn visit_type_function_statement(_: &mut TypeFunctionStatement, _: &mut ControlFlow<'_>) {}
     fn visit_type(_: &mut Type, _: &mut ControlFlow<'_>) {}
     fn visit_block(block: &mut Block, pass: &mut ControlFlow<'_>) {
-        if is_vm_entry(block, pass.skip_runner) {
+        if macros::is_native(block) || is_vm_entry(block, pass.skip_runner) {
             return;
         }
         for statement in block.iter_mut_statements() {
@@ -211,11 +212,7 @@ impl ControlFlow<'_> {
 impl NodeProcessor for ControlFlow<'_> {}
 impl NodePostProcessor for ControlFlow<'_> {
     fn process_after_block(&mut self, block: &mut Block) {
-        let threshold = if self.config.virtualize {
-            1
-        } else {
-            self.config.min_blocks_for_cff
-        };
+        let threshold = self.config.min_blocks_for_cff;
         let mut output = Vec::new();
         let mut region = Vec::new();
         for statement in block.take_statements() {

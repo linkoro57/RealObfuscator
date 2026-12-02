@@ -17,6 +17,7 @@ getrandom = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 stacker = "0.1.25"
+mlua = { version = "=0.12.3", features = ["luau"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }

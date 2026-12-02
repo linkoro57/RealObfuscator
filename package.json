@@ -11,5 +11,8 @@
     "@axe-core/playwright": "4.14.0",
     "@playwright/test": "1.65.1",
     "wasm-pack": "0.15.1"
+  },
+  "dependencies": {
+    "luau-web": "1.5.1"
   }
 }

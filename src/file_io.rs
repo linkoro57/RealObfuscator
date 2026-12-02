@@ -127,9 +127,50 @@ pub(super) fn resolved(path: &Path) -> std::io::Result<PathBuf> {
     Ok(output)
 }
 
+/// Check the destination of every file in a directory build, including when
+/// some directories have yet to be created. Use the checked parent for writing.
+pub(super) fn directory_target(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    let reject = || {
+        io::Error::other(format!(
+            "output path escapes the output directory or is a link: {}",
+            root.join(relative).display()
+        ))
+    };
+    if !relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(reject());
+    }
+    let parent = relative.parent().ok_or_else(reject)?;
+    let name = relative.file_name().ok_or_else(reject)?;
+    let parent = resolved(&root.join(parent))?;
+    if !parent.starts_with(root) {
+        return Err(reject());
+    }
+    let target = parent.join(name);
+    match fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(reject()),
+        Ok(_) => Ok(target),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(target),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_target_rejects_paths_outside_the_root() {
+        let root = env::temp_dir();
+        let root = fs::canonicalize(root).unwrap();
+        assert!(directory_target(&root, Path::new("../sibling/script.luau")).is_err());
+        assert_eq!(
+            directory_target(&root, Path::new("new-folder/script.luau")).unwrap(),
+            root.join("new-folder").join("script.luau")
+        );
+    }
 
     #[test]
     fn failed_publish_removes_temporary_file_and_preserves_destination() {

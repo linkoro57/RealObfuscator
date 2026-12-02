@@ -1,5 +1,8 @@
 //! Browser bridge: validate explicit settings and use the same Rust pipeline as CLI.
-use realobfuscator::{DeadCodeDensity, ObfuscationConfig, Obfuscator, ProtectionLevel};
+use realobfuscator::{
+    DeadCodeDensity, ObfuscationConfig, ObfuscationError, ObfuscationOutput, Obfuscator, Preset,
+    ProtectionLevel,
+};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -50,7 +53,8 @@ pub struct Settings {
 impl Settings {
     fn config(self) -> Result<ObfuscationConfig, String> {
         let mut config = match self.preset.as_str() {
-            "" | "lightweight" => ObfuscationConfig::lightweight(),
+            "" => Preset::Light.config(),
+            "lightweight" => ObfuscationConfig::lightweight(),
             "rename" => {
                 let mut c = ObfuscationConfig::lightweight();
                 c.encrypt_strings = false;
@@ -60,7 +64,7 @@ impl Settings {
             "vm" => ObfuscationConfig::default().with_level(ProtectionLevel::Paranoid),
             "hardened" => ObfuscationConfig::hardened(),
             "compatible" => ObfuscationConfig::compatible(),
-            _ => return Err("Unknown preset".into()),
+            name => Preset::from_name(name).ok_or("Unknown preset")?.config(),
         };
         if let Some(seed) = self.seed.filter(|s| !s.trim().is_empty()) {
             config = config.with_seed(
@@ -129,19 +133,46 @@ struct Response<'a> {
 }
 
 pub fn run(source: &str, json: &str) -> Result<String, String> {
-    if source.len() > 1024 * 1024 {
+    run_with(
+        source,
+        source.len(),
+        json,
+        Obfuscator::obfuscate_with_report,
+    )
+}
+
+const SOURCE_LIMIT: usize = 1024 * 1024;
+fn check_size(bytes: usize) -> Result<(), String> {
+    if bytes > SOURCE_LIMIT {
         return Err("Browser limit: 1 MiB of source. Use the CLI for larger scripts.".into());
     }
+    Ok(())
+}
+
+fn run_with(
+    source: &str,
+    input_bytes: usize,
+    json: &str,
+    obfuscate: impl FnOnce(&Obfuscator, &str) -> Result<ObfuscationOutput, ObfuscationError>,
+) -> Result<String, String> {
+    check_size(input_bytes)?;
     if source.trim().is_empty() {
         return Err("Add Lua or Luau source before obfuscating.".into());
     }
     let settings: Settings = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let config = settings.config()?;
-    let output = Obfuscator::new(config)
-        .obfuscate_with_report(source)
-        .map_err(|e| e.to_string())?;
+    let output = obfuscate(&Obfuscator::new(config), source).map_err(|e| e.to_string())?;
     let r = &output.report;
     let mut warnings = Vec::new();
+    if let Some(reason) = &r.compatibility_fallback {
+        warnings.push(reason.clone());
+    }
+    if r.vm_unbound_string_references > 0 {
+        warnings.push(format!(
+            "{} runtime string references remain outside prototype-bound VM constants.",
+            r.vm_unbound_string_references
+        ));
+    }
     if let Some(reason) = &r.vm_chunk_fallback {
         warnings.push(format!("Main chunk remains native: {reason}"));
     }
@@ -151,7 +182,9 @@ pub fn run(source: &str, json: &str) -> Result<String, String> {
     let report = serde_json::json!({
         "optimization_enabled":r.optimization_enabled,"optimized_expressions":r.optimized_expressions,
         "removed_branches":r.removed_branches,"removed_loops":r.removed_loops,"removed_empty_blocks":r.removed_empty_blocks,
-        "input_bytes":r.input_bytes,"output_bytes":r.output_bytes,"renamed_bindings":r.renamed_bindings,
+        "input_bytes":input_bytes,"output_bytes":r.output_bytes,"renamed_bindings":r.renamed_bindings,
+        "compatibility_fallback":r.compatibility_fallback,
+        "macros_expanded":r.macros_expanded,"macro_native_functions":r.macro_native_functions,
         "encrypted_strings":r.encrypted_strings,"string_references":r.string_references,
         "split_strings":r.split_strings,"obfuscated_numbers":r.obfuscated_numbers,"hidden_fields":r.hidden_fields,
         "flattened_regions":r.flattened_regions,"virtualized_statements":r.virtualized_statements,
@@ -175,8 +208,43 @@ pub fn run(source: &str, json: &str) -> Result<String, String> {
 }
 
 #[wasm_bindgen]
-pub fn obfuscate(source: &str, settings: &str) -> Result<String, JsValue> {
-    run(source, settings).map_err(|e| JsValue::from_str(&e))
+pub fn obfuscate(
+    source: &str,
+    settings: &str,
+    compiler: &js_sys::Function,
+) -> Result<String, JsValue> {
+    run_with_compiler(source, source.len(), settings, compiler)
+}
+
+#[wasm_bindgen]
+pub fn obfuscate_bytes(
+    bytes: &[u8],
+    settings: &str,
+    compiler: &js_sys::Function,
+) -> Result<String, JsValue> {
+    check_size(bytes.len()).map_err(|e| JsValue::from_str(&e))?;
+    let source = decode_source(bytes)?;
+    run_with_compiler(&source, bytes.len(), settings, compiler)
+}
+
+fn run_with_compiler(
+    source: &str,
+    input_bytes: usize,
+    settings: &str,
+    compiler: &js_sys::Function,
+) -> Result<String, JsValue> {
+    run_with(source, input_bytes, settings, |engine, input| {
+        engine.obfuscate_with_validator(input, |code| {
+            let result = compiler.call1(&JsValue::UNDEFINED, &JsValue::from_str(code));
+            match result {
+                Ok(value) if value.is_null() || value.is_undefined() => Ok(()),
+                Ok(error) | Err(error) => Err(error
+                    .as_string()
+                    .unwrap_or_else(|| "Luau compiler stopped".into())),
+            }
+        })
+    })
+    .map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]
@@ -263,7 +331,7 @@ mod tests {
         );
         assert!(run(source, r#"{"preset":"hardened"}"#)
             .unwrap_err()
-            .contains("Compatible preset"));
+            .contains("Maximum"));
     }
 
     #[test]
@@ -290,5 +358,24 @@ mod tests {
         }
         assert!(run("local =", "{}").is_err());
         assert!(run(" ", "{}").is_err());
+    }
+
+    #[test]
+    fn maximum_reports_unbound_strings_as_a_warning() {
+        let output = run(
+            "local n=1;receiver:send(`native fragment {n}`)",
+            r#"{"preset":"maximum","vm_native_string_fallback":false}"#,
+        )
+        .unwrap();
+        let output: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert!(
+            output["report"]["vm_unbound_string_references"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert!(output["warnings"]
+            .to_string()
+            .contains("outside prototype-bound"));
     }
 }

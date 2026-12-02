@@ -10,9 +10,16 @@
             local initialize=newDecoder(prototype)
             local count=prototype[__INSTRUCTION_COUNT__]
             records=createTable(count)
+            local operands=createTable(3)
             for i=1,count do
                 local bit=(i-1)%8
-                if recipeMask==nil or andValue(byteValue(recipeMask,(i-1-bit)/8+1) or 0,2^bit)==0 then records[i]={initialize(i)} end
+                if recipeMask==nil or andValue(byteValue(recipeMask,(i-1-bit)/8+1) or 0,2^bit)==0 then
+                    local op,a,b,c,nextPc=initialize(i)
+                    local alias=cachedAliases[op]
+                    if alias==nil then fail() end
+                    operands[1],operands[2],operands[3]=a,b,c
+                    records[i]={alias[1],operands[alias[2]],operands[alias[3]],operands[alias[4]],nextPc}
+                end
             end
             prototype[__RECORDS__]=records
         end

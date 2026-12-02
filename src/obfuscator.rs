@@ -4,6 +4,7 @@ use crate::{
     control_flow::{ControlFlow, ControlVisitor},
     function_vm::FunctionVm,
     lexer::{lex, Kind, Token},
+    macros::{self, ExpandedMacros},
     names::{Names, Renamer},
     syntax,
 };
@@ -28,6 +29,10 @@ impl std::error::Error for ObfuscationError {}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ObfuscationReport {
     pub optimization_enabled: bool,
+    pub macros_expanded: usize,
+    pub macro_native_functions: usize,
+    /// Why the selected transformations had to be reduced.
+    pub compatibility_fallback: Option<String>,
     pub optimized_expressions: usize,
     pub removed_branches: usize,
     pub removed_loops: usize,
@@ -125,28 +130,150 @@ impl Obfuscator {
         &self,
         source: &str,
     ) -> Result<ObfuscationOutput, ObfuscationError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.obfuscate_with_validator(source, |code| {
+            mlua::chunk::Compiler::new()
+                .compile(code)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        #[cfg(target_arch = "wasm32")]
+        self.obfuscate_with_validator(source, |_| Ok(()))
+    }
+
+    /// Use a host-provided Luau compiler to validate the input and every
+    /// candidate output. The validator must compile source without executing it.
+    pub fn obfuscate_with_validator(
+        &self,
+        source: &str,
+        mut validate: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<ObfuscationOutput, ObfuscationError> {
         // The Luau parser and AST visitors recurse. Windows' default main-thread
         // stack is too small even for ordinary scripts in debug builds.
         #[cfg(not(target_arch = "wasm32"))]
         {
             stacker::maybe_grow(16 * 1024 * 1024, 32 * 1024 * 1024, || {
-                self.obfuscate_inner(source)
+                self.compile_and_obfuscate(source, &mut validate)
             })
         }
         // Browser builds reserve a 32 MiB linear-memory stack at link time.
         #[cfg(target_arch = "wasm32")]
         {
-            self.obfuscate_inner(source)
+            self.compile_and_obfuscate(source, &mut validate)
         }
     }
 
-    fn obfuscate_inner(&self, source: &str) -> Result<ObfuscationOutput, ObfuscationError> {
+    fn compile_and_obfuscate(
+        &self,
+        source: &str,
+        validate: &mut impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<ObfuscationOutput, ObfuscationError> {
+        self.config.validate().map_err(ObfuscationError)?;
+        let normalized = crate::source::normalize(source)?;
+        validate(&normalized)
+            .map_err(|e| ObfuscationError(format!("input failed Luau compilation: {e}")))?;
+        let expanded = macros::expand(&normalized)?;
+        let candidate = |obfuscator: &Self, validate: &mut _| {
+            let output = obfuscator.obfuscate_inner(&normalized, expanded.as_ref())?;
+            validate_output(&output.code, validate)?;
+            Ok(output)
+        };
+        let mut output = match candidate(self, validate) {
+            Ok(output) => output,
+            Err(error)
+                if self.config.compatibility_fallback
+                    && !self.config.require_function_vm
+                    && !self.config.require_chunk_vm
+                    && !self.config.require_bound_strings =>
+            {
+                self.compatibility_fallback(&normalized, expanded.as_ref(), validate, error)?
+            }
+            Err(error) => return Err(error),
+        };
+        output.report.input_bytes = source.len();
+        if let Some(expanded) = expanded {
+            output.report.macros_expanded = expanded.count;
+            output.report.macro_native_functions = expanded.native_functions;
+        }
+        Ok(output)
+    }
+
+    fn compatibility_fallback(
+        &self,
+        source: &str,
+        expanded: Option<&ExpandedMacros>,
+        validate: &mut impl FnMut(&str) -> Result<(), String>,
+        reason: ObfuscationError,
+    ) -> Result<ObfuscationOutput, ObfuscationError> {
+        let mut config = self.config.clone();
+        config.control_flow_flatten = false;
+        config.virtualize = false;
+        config.vm_scatter_data = false;
+        config.vm_bind_strings = false;
+        config.vm_literal_programs = false;
+        config.vm_native_string_fallback = false;
+        config.optimize_code = false;
+        config.obfuscate_numbers = false;
+        config.table_indirection = false;
+        config.split_strings = false;
+        config.wrap_in_iife = false;
+        config.strip_types = false;
+
+        if let Ok(mut output) = Self::new(config.clone()).obfuscate_inner(source, expanded) {
+            if validate(&output.code).is_ok() {
+                output.report.compatibility_fallback = Some(format!(
+                    "Reduced transformations to preserve compatibility: {}",
+                    reason.0
+                ));
+                return Ok(output);
+            }
+        }
+        config.encrypt_strings = false;
+        if let Ok(mut output) = Self::new(config).obfuscate_inner(source, expanded) {
+            if validate(&output.code).is_ok() {
+                output.report.compatibility_fallback = Some(format!(
+                    "Applied only source-level cleanup to preserve compatibility: {}",
+                    reason.0
+                ));
+                return Ok(output);
+            }
+        }
+        let (code, description) = if let Some(expanded) = expanded {
+            let code = syntax::generate(&expanded.block, self.config.minify);
+            validate_output(&code, validate)?;
+            (code, "Returned Luau with only macro expansion")
+        } else {
+            (
+                source.to_owned(),
+                "Returned the original Luau without obfuscation",
+            )
+        };
+        Ok(ObfuscationOutput {
+            report: ObfuscationReport {
+                input_bytes: source.len(),
+                output_bytes: code.len(),
+                compatibility_fallback: Some(format!(
+                    "{description} to preserve compatibility: {}",
+                    reason.0
+                )),
+                ..Default::default()
+            },
+            code,
+        })
+    }
+
+    fn obfuscate_inner(
+        &self,
+        source: &str,
+        expanded: Option<&ExpandedMacros>,
+    ) -> Result<ObfuscationOutput, ObfuscationError> {
         let options = self.config.validated_options().map_err(ObfuscationError)?;
         let input_bytes = source.len();
-        let normalized = crate::source::normalize(source)?;
-        let source = normalized.as_ref();
         // Parsing comes before all mutations. Invalid source is never written as output.
-        let mut block = syntax::parse(source)?;
+        let mut block = match expanded {
+            Some(expanded) => expanded.block.clone(),
+            None => syntax::parse(source)?,
+        };
         let tokens = lex(source).map_err(|e| ObfuscationError(e.to_string()))?;
         let mut report = ObfuscationReport {
             input_bytes,
@@ -201,7 +328,7 @@ impl Obfuscator {
                 environment_sensitive,
             );
             vm_runner = Some(compiler.runner().to_owned());
-            RuntimeVisitor::visit_block(&mut block, &mut compiler);
+            crate::function_vm::VmVisitor::visit_block(&mut block, &mut compiler);
             compiler.compile_chunk(&mut block);
             compiler
                 .bind_fallback_strings(&mut block)
@@ -242,6 +369,16 @@ impl Obfuscator {
         if let Some(error) = names.error {
             return Err(ObfuscationError(error));
         }
+        let helper_locals = root_local_count(&prefix);
+        if self.config.compatibility_fallback
+            && !self.config.wrap_in_iife
+            && helper_locals > 0
+            && root_local_count(&block) + helper_locals > 200
+        {
+            return Err(ObfuscationError(
+                "generated helpers exceed Luau's 200-local limit in the main chunk".into(),
+            ));
+        }
         if self.config.wrap_in_iife {
             block = syntax::parse(&format!(
                 "return(function(...) {} end)(...)",
@@ -271,7 +408,7 @@ impl Obfuscator {
     fn check_vm_coverage(&self, report: &ObfuscationReport) -> Result<(), ObfuscationError> {
         if self.config.require_bound_strings && report.vm_unbound_string_references != 0 {
             return Err(ObfuscationError(format!(
-                "{} runtime string references remain outside prototype-bound VM constants (native bodies or protocol bridges). Use the Compatible preset (--mode compatible) to allow native fallbacks with bound literals, or inspect VM fallback reasons with --mode vm --stats",
+                "{} runtime string references remain outside prototype-bound VM constants (native bodies or protocol bridges). Use Maximum with strict coverage disabled to allow fallbacks, or inspect coverage with --mode maximum --stats",
                 report.vm_unbound_string_references
             )));
         }
@@ -283,13 +420,13 @@ impl Obfuscator {
                 .collect::<Vec<_>>()
                 .join(", ");
             return Err(ObfuscationError(format!(
-                "{} functions require native fallback ({reasons}). Use the Compatible preset (--mode compatible) to retain native functions with bound literals",
+                "{} functions require native fallback ({reasons}). Use Maximum with strict function coverage disabled to retain native functions",
                 report.vm_native_functions
             )));
         }
         if self.config.require_chunk_vm && report.vm_chunks == 0 {
             return Err(ObfuscationError(format!(
-                "main chunk requires native fallback ({}). Use the Compatible preset (--mode compatible) to retain native code with bound literals",
+                "main chunk requires native fallback ({}). Use Maximum with strict chunk coverage disabled to retain native code",
                 report
                     .vm_chunk_fallback
                     .as_deref()
@@ -307,7 +444,7 @@ impl Obfuscator {
         report: &mut ObfuscationReport,
         vm_runner: Option<&str>,
     ) {
-        if self.config.control_flow_flatten || self.config.virtualize {
+        if self.config.control_flow_flatten {
             let byte = names.fresh();
             let xor = names.fresh();
             let mix = names.fresh();
@@ -380,6 +517,26 @@ impl Obfuscator {
             .map_err(|e| ObfuscationError(format!("watermarked output failed validation: {e}")))?;
         Ok(code)
     }
+}
+
+fn root_local_count(block: &Block) -> usize {
+    block
+        .iter_statements()
+        .map(|statement| match statement {
+            Statement::LocalAssign(assign) => assign.iter_variables().count(),
+            Statement::LocalFunction(_) => 1,
+            _ => 0,
+        })
+        .sum()
+}
+
+fn validate_output(
+    code: &str,
+    validate: &mut impl FnMut(&str) -> Result<(), String>,
+) -> Result<(), ObfuscationError> {
+    validate(code).map_err(|error| {
+        ObfuscationError(format!("generated output failed Luau compilation: {error}"))
+    })
 }
 
 impl Default for Obfuscator {

@@ -3,8 +3,8 @@
 //! RealObfuscator provides a Rust library and a local command-line tool. Input Lua
 //! must be compatible with Luau; generated code targets the Luau runtime.
 //!
-//! Configuration and source are validated before transformation, and generated
-//! artifacts are parsed again before they are returned to the caller.
+//! Configuration and source are validated before transformation. Native builds
+//! also compile each candidate with Luau before returning it, without execution.
 //!
 //! ```
 //! use realobfuscator::{ObfuscationConfig, Obfuscator};
@@ -25,6 +25,7 @@ mod constants;
 mod control_flow;
 mod function_vm;
 pub mod lexer;
+mod macros;
 mod names;
 pub mod obfuscator;
 mod optimizer;
@@ -36,7 +37,7 @@ pub use source::decode_source_bytes;
 pub use watermark::{detect_watermark, WatermarkDetection};
 
 pub use config::{
-    DeadCodeDensity, ObfuscationConfig, ProtectionLevel, StringDecodeMode, VmHardening,
+    DeadCodeDensity, ObfuscationConfig, Preset, ProtectionLevel, StringDecodeMode, VmHardening,
 };
 pub use obfuscator::{
     obfuscate, ObfuscationError, ObfuscationOutput, ObfuscationReport, Obfuscator,

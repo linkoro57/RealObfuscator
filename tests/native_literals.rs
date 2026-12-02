@@ -31,7 +31,7 @@ fn runtime() -> Option<PathBuf> {
     let explicit = std::env::var_os("LUAU_BIN");
     let path = explicit.clone().map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/runtime/0.741")
+            .join("tests/runtime/0.748")
             .join(if cfg!(windows) { "luau.exe" } else { "luau" })
     });
     if path.is_file() {

@@ -9,6 +9,11 @@ strings retain bare CR bytes and literal backslash sequences.
 
 ## Pipeline
 
+An opt-in `--!ro:macros` header enables scoped macro expansion before the
+transformation pipeline. Native function marks are AST metadata that survives
+fallback attempts and keeps the marked body out of both VM compilation and
+native control flow dispatch. Generated code contains no macro call or marker.
+
 `Obfuscator::obfuscate_inner` validates configuration, parses source, removes types
 when requested, renames bindings and redirects fields. Function virtualization runs
 before constant protection; generated descriptors receive constant protection but
@@ -61,7 +66,9 @@ With stripped types, function declarations become factory-created VM closures,
 removing a forwarding call from each invocation. Local declarations retain a
 separate lexical binding before assignment so recursive references remain valid.
 Only prototypes with generic iteration bridges receive nested execution frames.
-Preserved signatures and the main chunk keep forwarding bodies. Environment
+The main chunk keeps its forwarding body. Maximum uses direct VM closures for
+untyped functions and keeps functions with explicit signatures native. Legacy
+configurations with preserved signatures can use forwarding bodies. Environment
 introspection is detected before renaming and prevents virtualization throughout
 the source; recursive native namecalls have a reported conservative fallback.
 Unsupported constructs discard the candidate state; previously compiled child
@@ -121,13 +128,18 @@ Validation parses those fields once per obfuscation invocation; transformation
 passes consume the parsed values without string fallbacks. `validate()` uses the
 same rules, including rejecting line breaks in the build watermark.
 
-Malformed user input and invalid configuration return errors. Generated snippets
+Malformed user input and invalid configuration return errors. The CLI and web
+worker compile candidates with a Luau compiler, without executing them, before
+publication. The public presets may retry with lighter settings on compilation
+failure, unless strict coverage is requested. Generated snippets
 use an internal parser assertion: a failure there indicates a generator defect.
 The library and CLI forbid unsafe Rust in their own code.
 
 ## File publication
 
-The CLI creates a unique temporary file beside its destination with exclusive
+The CLI checks every directory target before writing any file and rechecks the
+target's resolved parent before publishing each file. The CLI creates a unique
+temporary file beside its destination with exclusive
 creation, writes and syncs it, closes it, then renames it into place. A guard closes
 and removes unpublished temporary files on errors or unwinding. A failed write
 must leave the destination intact. This does not promise crash durability of the

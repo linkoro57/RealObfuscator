@@ -7,23 +7,16 @@ does not execute input or output scripts and does not persist source in storage.
 
 ## Interface
 
-The homepage introduces RealObfuscator with a responsive purple hero, a locally
-generated decorative globe and an overview of the available transformations.
-"Open obfuscator" and "Obfuscate a script" lead to the dedicated workspace.
-The globe respects reduced-motion preferences and pauses when off screen.
-All visual assets, styles and scripts are served locally.
-
-The static website has eight pages: home, features, obfuscator, script
-identification, documentation, FAQ, support, and privacy/license information.
-Shared navigation and footers are rendered by `scripts/build-pages.mjs` from
-`web/site-layout.mjs` and the HTML content in `web/pages/`. URLs use relative
-`.html` paths, including on a GitHub Pages repository subpath.
+The static website publishes only the obfuscation dashboard at `/`. It combines
+profiles, settings, source and output editors, a report, and script identification
+in one local workspace. Documentation and support links point to the GitHub
+repository. `scripts/build-pages.mjs` renders `web/pages/obfuscate.html` through
+`web/site-layout.mjs` as `index.html`. Assets use relative paths so GitHub Pages
+repository subpaths work.
 
 The color-theme selector offers Light, Dark, and System. `web/theme.js` applies
 the saved preference before the styles load and responds to device-theme changes
 in System mode. Only the theme preference is stored locally, never source code.
-FAQ and documentation search filter local content. The support helper prepares
-a GitHub issue link for user review; it never sends or submits a report.
 
 Paste source or load a `.lua` / `.luau` file, select a profile and generate the
 output. Advanced controls expose the public transformation, VM, string, naming,
@@ -41,6 +34,8 @@ File uploads use strict UTF-8 decoding. Files containing binary string bytes are
 converted locally by the Rust worker to editable decimal escapes, preserving
 their values instead of substituting replacement characters. Invalid bytes in
 executable syntax produce an error. Editing the source discards pending imports.
+For unedited files, the limit and report use the file's original bytes, even when
+its editable representation uses more space.
 
 The browser bridge reserves a 32 MiB Wasm stack instead of native stack switching.
 Browser randomness comes from Web Crypto through `getrandom`. Native builds retain
@@ -84,14 +79,15 @@ Browser tests call the actual Wasm engine for every preset, check deterministic
 64-bit seeds, invalid source/settings, output downloads, local file input, stale
 results, cancellation, native warnings and responsive layouts. On Windows, tests
 use an existing Edge installation if present. When the local official Luau test
-interpreter is available, the browser-generated hardened script is also executed
+interpreter is available, the browser-generated Maximum script is also executed
 and its output checked. It is not executed by the website.
 
-Hardened enables instruction-linked literal reconstruction by default, with an
-explicit advanced-setting opt-out. Its JSON report includes
-`vm_literal_instructions`. Browser tests check both settings using the actual
-Wasm engine and execute generated binary-literal output in the official Luau CLI
-when the interpreter is installed.
+The four presets are Light, Endorser, Advanced and Maximum. Maximum caches
+decoded instructions and allows native fallbacks. Instruction-linked literal
+reconstruction and strict coverage settings are available as explicit options.
+The worker loads a separate local Luau compiler and validates both the input and
+the generated artifact without invoking either. Compilation failures can trigger
+a reported fallback to lighter transformations.
 
 ## Publish
 

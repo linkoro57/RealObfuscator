@@ -10,7 +10,7 @@ export const groups = [
     toggle('split_strings', 'Split long strings', 'Applied to strings of at least 32 bytes when string encoding is enabled.'),
     toggle('obfuscate_numbers', 'Transform integers'),
     toggle('table_indirection', 'Hide property access'),
-    toggle('control_flow_flatten', 'Flatten control flow'),
+    toggle('control_flow_flatten', 'Flatten native control flow', 'Applies to eligible statement regions, including native VM fallbacks.'),
     toggle('inject_dead_code', 'Add decoy blocks'),
     toggle('anti_tamper', 'Check data integrity', 'Detects some changes to encoded data. The checks can still be modified.'),
   ] },
@@ -52,31 +52,28 @@ export const groups = [
 ];
 export const fields = groups.flatMap(group => group.fields);
 export const descriptions = {
-  rename: 'Local renaming and minification without string encoding.',
-  lightweight: 'Local renaming and string encoding with low overhead.',
-  native: 'Split strings, transformed integers and flattened control flow.',
-  vm: 'Private bytecode compilation and diversification. Higher size and runtime overhead.',
-  hardened: 'Maximum VM settings, instruction-linked strings and strict coverage. Higher size and execution cost; unsupported constructs are rejected.',
-  compatible: 'VM protection where supported, with native fallbacks and instruction-linked strings. Preserves environment-sensitive functions; warnings report native coverage.',
+  light: 'Local renaming and string encoding with low overhead.',
+  endorser: 'On-demand string decoding, string fragmentation and integer transformations.',
+  advanced: 'Native Luau with property indirection and control-flow dispatch.',
+  maximum: 'Virtualizes supported code and keeps native fallbacks. Reports where coverage is reduced.',
 };
 export function defaults(preset) {
-  const native = ['native', 'vm', 'hardened', 'compatible'].includes(preset);
-  const vm = ['vm', 'hardened', 'compatible'].includes(preset);
-  const hardened = preset === 'hardened';
-  const bound = hardened || preset === 'compatible';
+  const enhanced = preset !== 'light';
+  const advanced = preset === 'advanced';
+  const vm = preset === 'maximum';
   return {
-    optimize_code: false,
-    rename_identifiers: true, encrypt_strings: preset !== 'rename', split_strings: native,
-    cache_strings: !vm, obfuscate_numbers: native, control_flow_flatten: native,
-    opaque_predicates: false, inject_dead_code: native, table_indirection: native,
-    anti_tamper: native, virtualize: vm, virtualize_chunk: true, vm_scatter_data: vm,
-    vm_bind_strings: bound, vm_literal_programs: bound, vm_native_string_fallback: preset === 'compatible', require_bound_strings: bound, require_function_vm: hardened,
-    require_chunk_vm: hardened, name_min_length: 8, name_max_length: 14,
-    string_decode_mode: native ? 'lazy' : 'eager', mba_depth: 2, skip_trivial_numbers: true,
+    optimize_code: false, rename_identifiers: true, encrypt_strings: true, split_strings: enhanced,
+    cache_strings: !vm, obfuscate_numbers: enhanced, control_flow_flatten: advanced,
+    opaque_predicates: false, inject_dead_code: advanced || vm, table_indirection: advanced || vm,
+    anti_tamper: enhanced, virtualize: vm, virtualize_chunk: true, vm_scatter_data: vm,
+    vm_bind_strings: vm, vm_literal_programs: false, vm_native_string_fallback: vm,
+    require_bound_strings: false, require_function_vm: false, require_chunk_vm: false,
+    name_min_length: 8, name_max_length: 14,
+    string_decode_mode: enhanced ? 'lazy' : 'eager', mba_depth: 2, skip_trivial_numbers: true,
     min_blocks_for_cff: 3, dead_code_density: 'medium', fake_function_count: 5,
     wrap_in_iife: false, vm_hardening: vm ? 'max' : 'basic', vm_pack_bytecode: vm,
-    vm_pack_constants: vm, vm_predecode_bytecode: false, strip_comments: true,
-    strip_types: true, build_id: '',
+    vm_pack_constants: vm, vm_predecode_bytecode: vm, strip_comments: true,
+    strip_types: false, build_id: '',
   };
 }
 export function renderOptions(container) {

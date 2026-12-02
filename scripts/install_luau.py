@@ -5,7 +5,7 @@ import urllib.request
 import zipfile
 from io import BytesIO
 
-VERSION = "0.741"
+VERSION = "0.748"
 system = {"Windows": "windows", "Linux": "ubuntu", "Darwin": "macos"}[platform.system()]
 target = Path(__file__).resolve().parents[1] / "tests" / "runtime" / VERSION
 target.mkdir(parents=True, exist_ok=True)

@@ -16,13 +16,14 @@ mod wire;
 use self::{compiler::Program, instruction::Op, runtime::runtime, schema::Schema};
 use crate::{
     config::{ObfuscationConfig, VmHardening},
+    macros,
     names::{Names, Renamer},
     obfuscator::ObfuscationReport,
     syntax,
 };
 use darklua_core::{
     nodes::*,
-    process::{NodePostProcessor, NodeProcessor, NodeVisitor, ScopeVisitor},
+    process::{NodePostProcessor, NodePostVisitor, NodeProcessor, NodeVisitor, ScopeVisitor},
     rules::{ContextBuilder, ConvertFunctionToAssign, FlawlessRule},
     Resources,
 };
@@ -84,6 +85,25 @@ pub(crate) struct FunctionVm<'a> {
     decoder: String,
     native_formatter: String,
     environment_sensitive: bool,
+}
+
+pub(crate) struct VmVisitor;
+impl NodePostVisitor<FunctionVm<'_>> for VmVisitor {
+    fn visit_type_function_statement(_: &mut TypeFunctionStatement, _: &mut FunctionVm<'_>) {}
+    fn visit_type(_: &mut Type, _: &mut FunctionVm<'_>) {}
+
+    fn visit_block(block: &mut Block, vm: &mut FunctionVm<'_>) {
+        if macros::is_native(block) {
+            return;
+        }
+        for statement in block.iter_mut_statements() {
+            Self::visit_statement(statement, vm);
+        }
+        if let Some(statement) = block.mutate_last_statement() {
+            Self::visit_last_statement(statement, vm);
+        }
+        vm.process_after_block(block);
+    }
 }
 
 impl<'a> FunctionVm<'a> {
@@ -174,8 +194,20 @@ impl<'a> FunctionVm<'a> {
         block: &mut Block,
         parameters: Vec<String>,
         variadic: bool,
+        preserve_signature: bool,
     ) -> Option<Expression> {
-        self.compile_target(block, parameters, variadic, false)
+        self.compile_target(block, parameters, variadic, false, preserve_signature)
+    }
+
+    fn preserve_signature<'b>(
+        &self,
+        explicit_types: bool,
+        mut parameters: impl Iterator<Item = &'b TypedIdentifier>,
+    ) -> bool {
+        !self.config.strip_types
+            && (!self.config.compatibility_fallback
+                || explicit_types
+                || parameters.any(|parameter| parameter.get_type().is_some()))
     }
     pub fn compile_chunk(&mut self, block: &mut Block) {
         if !self.config.virtualize_chunk {
@@ -190,7 +222,7 @@ impl<'a> FunctionVm<'a> {
                 Some("source contains native stack/environment introspection".into());
             return;
         }
-        self.compile_target(block, Vec::new(), true, true);
+        self.compile_target(block, Vec::new(), true, true, true);
     }
     fn compile_target(
         &mut self,
@@ -198,9 +230,18 @@ impl<'a> FunctionVm<'a> {
         parameters: Vec<String>,
         variadic: bool,
         chunk: bool,
+        preserve_signature: bool,
     ) -> Option<Expression> {
-        if self.environment_sensitive {
-            let reason = "environment or stack introspection";
+        let native_reason = if macros::is_native(block) {
+            Some("native macro")
+        } else if self.environment_sensitive {
+            Some("environment or stack introspection")
+        } else if self.config.compatibility_fallback && preserve_signature && !chunk {
+            Some("preserved function signature")
+        } else {
+            None
+        };
+        if let Some(reason) = native_reason {
             if chunk {
                 self.report.vm_chunk_fallback = Some(reason.into());
             } else {
@@ -274,7 +315,7 @@ impl<'a> FunctionVm<'a> {
             self.bank,
             parameters.len()
         );
-        let replacement = if chunk || !self.config.strip_types {
+        let replacement = if preserve_signature {
             let mut args = parameters;
             if variadic {
                 args.push("...".into());
@@ -410,12 +451,23 @@ impl NodeProcessor for FunctionVm<'_> {}
 impl NodePostProcessor for FunctionVm<'_> {
     fn process_after_expression(&mut self, expression: &mut Expression) {
         if let Expression::Function(function) = expression {
+            let preserve_signature = self.preserve_signature(
+                function.has_return_type()
+                    || function.has_variadic_type()
+                    || function.get_generic_parameters().is_some(),
+                function.iter_parameters(),
+            );
             let parameters = function
                 .iter_parameters()
                 .map(|p| p.get_name().to_owned())
                 .collect();
             let variadic = function.is_variadic();
-            if let Some(factory) = self.compile(function.mutate_block(), parameters, variadic) {
+            if let Some(factory) = self.compile(
+                function.mutate_block(),
+                parameters,
+                variadic,
+                preserve_signature,
+            ) {
                 *expression = factory;
             }
         }
@@ -425,14 +477,23 @@ impl NodePostProcessor for FunctionVm<'_> {
         for statement in block.take_statements() {
             match statement {
                 Statement::LocalFunction(mut function) => {
+                    let preserve_signature = self.preserve_signature(
+                        function.has_return_type()
+                            || function.has_variadic_type()
+                            || function.get_generic_parameters().is_some(),
+                        function.iter_parameters(),
+                    );
                     let parameters = function
                         .iter_parameters()
                         .map(|p| p.get_name().to_owned())
                         .collect();
                     let variadic = function.is_variadic();
-                    if let Some(factory) =
-                        self.compile(function.mutate_block(), parameters, variadic)
-                    {
+                    if let Some(factory) = self.compile(
+                        function.mutate_block(),
+                        parameters,
+                        variadic,
+                        preserve_signature,
+                    ) {
                         let name = function.get_name().to_owned();
                         output.push(VariableAssignment::from_variable(name.as_str()).into());
                         output.push(
@@ -451,7 +512,12 @@ impl NodePostProcessor for FunctionVm<'_> {
                             .entry("recursive native method calls".into())
                             .or_default() += 1;
                         output.push(Statement::Function(function));
-                    } else if !self.config.strip_types {
+                    } else if self.preserve_signature(
+                        function.has_return_type()
+                            || function.has_variadic_type()
+                            || function.get_generic_parameters().is_some(),
+                        function.iter_parameters(),
+                    ) {
                         let mut parameters = Vec::new();
                         if function.get_name().has_method() {
                             parameters.push("self".into());
@@ -459,7 +525,7 @@ impl NodePostProcessor for FunctionVm<'_> {
                         parameters
                             .extend(function.iter_parameters().map(|p| p.get_name().to_owned()));
                         let variadic = function.is_variadic();
-                        self.compile(function.mutate_block(), parameters, variadic);
+                        self.compile(function.mutate_block(), parameters, variadic, true);
                         output.push(Statement::Function(function));
                     } else {
                         let mut converted = Block::from(Statement::Function(function));

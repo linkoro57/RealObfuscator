@@ -200,6 +200,32 @@ fn optimize_flag_is_explicit_reported_and_can_be_disabled() {
 }
 
 #[test]
+fn maximum_respects_native_dispatch_switches() {
+    let dir = temp_dir();
+    let input = dir.join("input.luau");
+    let output = dir.join("output.luau");
+    fs::write(&input, "print(1);print(2);print(3)").unwrap();
+    for (flag, regions) in [("--no-cff", 0), ("--cff", 1)] {
+        let run = Command::new(env!("CARGO_BIN_EXE_realobfuscator"))
+            .arg(&input)
+            .arg("-o")
+            .arg(&output)
+            .args(["--mode", "maximum", "--vm-functions-only", "--stats", flag])
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&run.stdout).contains(&format!("dispatch regions: {regions};"))
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn cli_obfuscates_a_file_and_is_reproducible() {
     let dir = temp_dir();
     let input = dir.join("input.luau");

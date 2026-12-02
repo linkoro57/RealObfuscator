@@ -39,7 +39,7 @@ fn runtime() -> Option<PathBuf> {
     }
     let name = if cfg!(windows) { "luau.exe" } else { "luau" };
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/runtime/0.741")
+        .join("tests/runtime/0.748")
         .join(name);
     if path.is_file() {
         Some(path)

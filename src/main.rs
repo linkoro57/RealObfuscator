@@ -2,8 +2,8 @@
 
 mod file_io;
 
-use file_io::{atomic_write, collect, resolved};
-use realobfuscator::{DeadCodeDensity, ObfuscationConfig, Obfuscator, ProtectionLevel};
+use file_io::{atomic_write, collect, directory_target, resolved};
+use realobfuscator::{DeadCodeDensity, ObfuscationConfig, Obfuscator, Preset, ProtectionLevel};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -16,8 +16,8 @@ const HELP: &str = "Usage: realobfuscator [OPTIONS] <SOURCE>
 
 Options:
   -o, --output <PATH>       Output file or directory
-      --mode <MODE>         lightweight (default), rename, native, vm, compatible, or hardened
-                            vm compiles supported functions to register bytecode
+      --mode <MODE>         light (default), endorser, advanced, or maximum
+                            maximum virtualizes supported code and reports fallbacks
       --require-function-vm Fail if a function needs native fallback (VM mode)
       --require-chunk-vm    Fail if the main chunk needs native fallback
       --vm-functions-only  Compile functions; retain native main-chunk control flow
@@ -26,7 +26,8 @@ Options:
       --no-optimize         Disable source optimization (default)
       --pretty              Format generated code across multiple lines
       --decode <lazy|eager> String decoding strategy
-      --keep-types          Preserve Luau type annotations and declarations
+      --keep-types          Preserve Luau type annotations and declarations (default)
+      --strip-types         Remove type annotations and declarations
       --wrap-in-iife        Isolate source locals from helpers in a function frame
       --string-cache        Retain decoded strings for speed
       --no-string-cache     Decode strings without retaining a plaintext cache
@@ -34,8 +35,8 @@ Options:
       --no-split-strings    Keep source strings in one piece
       --vm-scatter         Scatter VM data into shuffled columns (VM mode)
       --no-vm-scatter      Keep ordinary VM descriptor tables
-      --vm-rolling          Decode VM instructions while reading (default)
-      --vm-cached           Cache decoded VM instructions
+      --vm-rolling          Decode VM instructions while reading
+      --vm-cached           Cache decoded VM instructions (Maximum default)
       --vm-packed           Use compact VM payloads
       --vm-unpacked         Use table VM payloads
       --vm-bound-strings    Bind compiled string constants to their VM prototype
@@ -60,8 +61,6 @@ Compatibility options:
       --density <low|medium|high>
       --seed <INTEGER>
       --vm-hardening <basic|client-max|max>
-      --lightweight
-      --rename-only
 ";
 
 #[derive(Default)]
@@ -87,7 +86,7 @@ struct Args {
     stats: bool,
     optimize: Option<bool>,
     pretty: bool,
-    keep_types: bool,
+    keep_types: Option<bool>,
     wrap_in_iife: bool,
     decode: Option<String>,
     cache_strings: Option<bool>,
@@ -144,7 +143,8 @@ fn parse() -> Args {
             "--optimize" => args.optimize = Some(true),
             "--no-optimize" => args.optimize = Some(false),
             "--pretty" => args.pretty = true,
-            "--keep-types" => args.keep_types = true,
+            "--keep-types" => args.keep_types = Some(true),
+            "--strip-types" => args.keep_types = Some(false),
             "--wrap-in-iife" => args.wrap_in_iife = true,
             "--string-cache" => args.cache_strings = Some(true),
             "--no-string-cache" => args.cache_strings = Some(false),
@@ -231,29 +231,33 @@ fn config(args: &Args) -> ObfuscationConfig {
     } else {
         args.mode.as_deref()
     };
-    let mut config = match mode {
-        Some("lightweight") => ObfuscationConfig::lightweight(),
-        Some("rename") => {
-            let mut c = ObfuscationConfig::lightweight();
-            c.encrypt_strings = false;
-            c
-        }
-        Some("native") => ObfuscationConfig::default().with_level(ProtectionLevel::Maximum),
-        Some("vm") => ObfuscationConfig::default().with_level(ProtectionLevel::Paranoid),
-        Some("hardened") => ObfuscationConfig::hardened(),
-        Some("compatible") => ObfuscationConfig::compatible(),
-        Some(_) => usage("mode must be lightweight, rename, native, vm, compatible, or hardened"),
-        None => {
-            if let Some(level) = args.level {
-                ObfuscationConfig::default()
-                    .with_level(ProtectionLevel::try_from(level).unwrap_or_else(|e| usage(&e)))
-            } else if args.antitamper == Some(true)
-                || args.cff == Some(true)
-                || args.dead == Some(true)
-            {
-                ObfuscationConfig::default()
-            } else {
-                ObfuscationConfig::lightweight()
+    let mut config = if let Some(preset) = mode.and_then(Preset::from_name) {
+        preset.config()
+    } else {
+        match mode {
+            Some("lightweight") => ObfuscationConfig::lightweight(),
+            Some("rename") => {
+                let mut c = ObfuscationConfig::lightweight();
+                c.encrypt_strings = false;
+                c
+            }
+            Some("native") => ObfuscationConfig::default().with_level(ProtectionLevel::Maximum),
+            Some("vm") => ObfuscationConfig::default().with_level(ProtectionLevel::Paranoid),
+            Some("hardened") => ObfuscationConfig::hardened(),
+            Some("compatible") => ObfuscationConfig::compatible(),
+            Some(_) => usage("mode must be light, endorser, advanced, or maximum"),
+            None => {
+                if let Some(level) = args.level {
+                    ObfuscationConfig::default()
+                        .with_level(ProtectionLevel::try_from(level).unwrap_or_else(|e| usage(&e)))
+                } else if args.antitamper == Some(true)
+                    || args.cff == Some(true)
+                    || args.dead == Some(true)
+                {
+                    ObfuscationConfig::default()
+                } else {
+                    Preset::Light.config()
+                }
             }
         }
     };
@@ -288,7 +292,11 @@ fn config(args: &Args) -> ObfuscationConfig {
         config.string_decode_mode = value.clone()
     }
     config.minify = !args.pretty;
-    config.strip_types = !args.keep_types;
+    if let Some(keep_types) = args.keep_types {
+        config.strip_types = !keep_types;
+    } else if args.wrap_in_iife {
+        config.strip_types = true;
+    }
     config.wrap_in_iife = args.wrap_in_iife;
     config.require_function_vm |= args.require_function_vm;
     config.require_chunk_vm |= args.require_chunk_vm;
@@ -336,16 +344,30 @@ fn config(args: &Args) -> ObfuscationConfig {
     config
 }
 
-fn one(input: &Path, output: &Path, obfuscator: &Obfuscator, args: &Args) -> bool {
+fn one(
+    input: &Path,
+    output: &Path,
+    output_root: Option<&Path>,
+    obfuscator: &Obfuscator,
+    args: &Args,
+) -> bool {
     let result = (|| {
         let source = fs::read(input).map_err(|e| e.to_string())?;
         let output_code = obfuscator
             .obfuscate_bytes_with_report(&source)
             .map_err(|e| e.to_string())?;
-        atomic_write(output, &output_code.code)
-            .map_err(|error| format!("cannot write {}: {error}", output.display()))?;
+        let destination = if let Some(root) = output_root {
+            directory_target(root, output).map_err(|error| error.to_string())?
+        } else {
+            output.to_owned()
+        };
+        atomic_write(&destination, &output_code.code)
+            .map_err(|error| format!("cannot write {}: {error}", destination.display()))?;
         if !args.quiet {
             let report = &output_code.report;
+            if let Some(reason) = &report.compatibility_fallback {
+                eprintln!("Warning: {reason}");
+            }
             if report.vm_unbound_string_references != 0 {
                 eprintln!("Warning: {} runtime string references remain outside bound VM constants; use --require-bound-strings to reject this output.", report.vm_unbound_string_references);
             }
@@ -361,11 +383,17 @@ fn one(input: &Path, output: &Path, obfuscator: &Obfuscator, args: &Args) -> boo
             println!(
                 "{} -> {} ({} -> {} bytes)",
                 input.display(),
-                output.display(),
+                destination.display(),
                 report.input_bytes,
                 report.output_bytes
             );
             if args.stats {
+                if report.macros_expanded > 0 {
+                    println!(
+                        "  macros expanded: {}; native regions marked by macros: {}",
+                        report.macros_expanded, report.macro_native_functions
+                    );
+                }
                 println!("  source optimization: {}; expressions simplified: {}; branches removed: {}; loops removed: {}; empty blocks removed: {}",
                     report.optimization_enabled, report.optimized_expressions, report.removed_branches,
                     report.removed_loops, report.removed_empty_blocks);
@@ -475,7 +503,7 @@ fn main() {
         if output.is_dir() {
             usage("file input needs a file output")
         }
-        one(&input, &output, &obfuscator, &args)
+        one(&input, &output, None, &obfuscator, &args)
     } else {
         if output.is_file() {
             usage("directory input needs a directory output")
@@ -497,10 +525,16 @@ fn main() {
             eprintln!("Error: no .lua or .luau files found in {}", input.display());
             process::exit(1)
         }
+        let targets = files.iter().map(|file| file.strip_prefix(&input).unwrap());
+        for target in targets.clone() {
+            if let Err(error) = directory_target(&output_absolute, target) {
+                eprintln!("Error: {error}");
+                process::exit(1)
+            }
+        }
         let mut good = 0;
-        for file in &files {
-            let target = output.join(file.strip_prefix(&input).unwrap());
-            if one(file, &target, &obfuscator, &args) {
+        for (file, target) in files.iter().zip(targets) {
+            if one(file, target, Some(&output_absolute), &obfuscator, &args) {
                 good += 1;
             }
         }

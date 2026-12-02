@@ -6,7 +6,7 @@ const source = $('source'), output = $('output');
 const example = 'local function greet(name)\n    return "Hello, " .. name .. "!"\nend\n\nprint(greet("Roblox"))\n';
 const encoder = new TextEncoder();
 let worker, ready = false, busy = false, job = 0, timer, result = null, filename = 'script.luau';
-let loadVersion=0,pendingFile=null;
+let loadVersion = 0, pendingFile = null, importedBytes = null;
 const size = value => value < 1024 ? `${value} byte${value === 1 ? '' : 's'}` : `${(value / 1024).toLocaleString('en-US', { maximumFractionDigits: 1 })} KiB`;
 
 function lines(input, gutter) {
@@ -30,9 +30,21 @@ function invalidate() {
   clearResult();
   message('Ready to obfuscate the current source and settings.');
 }
+function clearPendingFile() {
+  pendingFile = null;
+  $('obfuscate').disabled = !ready;
+}
+function acceptFile(name, bytes, decoded) {
+  filename = name;
+  source.value = decoded;
+  $('filename').textContent = filename;
+  source.dispatchEvent(new Event('input'));
+  importedBytes = bytes;
+  $('source-size').textContent = size(bytes.length);
+}
 function setBusy(value) {
   busy = value; $('working').hidden = !value; $('cancel').hidden = !value;
-  $('obfuscate').hidden = value; $('obfuscate').disabled = !ready;
+  $('obfuscate').hidden = value; $('obfuscate').disabled = !ready || !!pendingFile;
   $('output-frame').setAttribute('aria-busy', String(value));
   $('run-state').textContent = value ? 'Running' : 'Idle';
 }
@@ -41,19 +53,19 @@ function createWorker() {
   const current = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   worker = current;
   const initTimer = setTimeout(() => {
-    if (!ready && worker === current) { current.terminate(); $('engine-status').textContent = 'Engine unavailable'; message('The engine could not load. Reload the page to try again.', true); }
+    if (!ready && worker === current) { current.terminate(); worker = null; clearPendingFile(); $('engine-status').textContent = 'Engine unavailable'; message('The engine could not load. Reload the page to try again.', true); }
   }, 45000);
   current.onmessage = ({ data }) => {
     if (worker !== current) return;
     if (data.type==='source-decoded'||data.type==='source-error') {
       if (!pendingFile || data.id!==loadVersion) return;
-      const file=pendingFile;pendingFile=null;
+      const file = pendingFile; clearPendingFile();
       if (data.type==='source-error') {message(data.error,true);return;}
-      filename=file.name;source.value=data.source;$('filename').textContent=filename;source.dispatchEvent(new Event('input'));
+      acceptFile(file.name, file.bytes, data.source);
       return;
     }
-    if (data.type === 'ready') { clearTimeout(initTimer); ready = true; $('obfuscate').disabled = false; $('engine-status').textContent = 'Engine ready · Rust / WASM'; return; }
-    if (data.type === 'init-error') { clearTimeout(initTimer); $('engine-status').textContent = 'Engine unavailable'; message(`Could not load the engine. Reload the page.\n${data.error}`, true); return; }
+    if (data.type === 'ready') { clearTimeout(initTimer); ready = true; $('obfuscate').disabled = !!pendingFile; $('engine-status').textContent = 'Engine ready · Rust / WASM'; return; }
+    if (data.type === 'init-error') { clearTimeout(initTimer); current.terminate(); worker = null; clearPendingFile(); $('engine-status').textContent = 'Engine unavailable'; message(`Could not load the engine. Reload the page.\n${data.error}`, true); return; }
     if (data.id !== job) return;
     clearTimeout(timer); setBusy(false);
     if (data.type === 'error') {
@@ -65,14 +77,17 @@ function createWorker() {
     $('copy').disabled = $('download').disabled = false;
     $('output-size').textContent = size(result.report.output_bytes); $('output-label').textContent = outputName();
     $('run-state').textContent = 'Done'; $('notice').classList.add('success');
-    message(`Done in ${(data.duration / 1000).toLocaleString('en-US', { maximumFractionDigits: 2 })} s. Your output is ready to download.`);
+    const outcome = result.report.compatibility_fallback
+      ? 'A compatibility fallback was used. Review the warnings before downloading.'
+      : 'Your output is ready to download.';
+    message(`Done in ${(data.duration / 1000).toLocaleString('en-US', { maximumFractionDigits: 2 })} s. ${outcome}`);
     renderReport(result.report, data.duration);
     $('warnings').replaceChildren(); $('warnings').hidden = !result.warnings.length;
     for (const text of result.warnings) { const p = document.createElement('p'); p.textContent = text; $('warnings').append(p); }
   };
   current.onerror = event => {
     if (worker !== current) return;
-    clearTimeout(initTimer); clearTimeout(timer); ready = false; setBusy(false); clearResult();
+    clearTimeout(initTimer); clearTimeout(timer); ready = false; current.terminate(); worker = null; clearPendingFile(); setBusy(false); clearResult();
     $('obfuscate').disabled = true; $('engine-status').textContent = 'Engine stopped';
     message(`The engine stopped. Reload the page or use the CLI for this script. ${event.message || ''}`, true);
   };
@@ -96,6 +111,7 @@ function renderReport(report, duration) {
   for (const [label, value] of [ ['Source', size(report.input_bytes)], ['Output', size(report.output_bytes)], ['Size ratio', `×${(report.output_bytes / report.input_bytes).toFixed(2)}`], ['Time', `${Math.round(duration)} ms`], ['Encoded strings', report.encrypted_strings], ['VM functions', report.vm_functions], ['VM instructions', report.vm_instructions] ]) addStat($('summary'), label, value);
   $('stats').replaceChildren();
   if (report.optimization_enabled) addStat($('summary'), 'Expressions simplified', report.optimized_expressions);
+  if (report.macros_expanded) addStat($('summary'), 'Macros expanded', report.macros_expanded);
   for (const [key, value] of Object.entries(report)) addStat($('stats'), key, value && typeof value === 'object' ? JSON.stringify(value) : value ?? '—');
   $('stats-details').hidden = $('download-report').hidden = false;
 }
@@ -119,7 +135,14 @@ $('options-dialog').addEventListener('close', () => $('open-options').focus());
 $('pretty').addEventListener('change', () => { updateOptionsCount(); invalidate(); });
 $('seed').addEventListener('input', invalidate);
 $('random-seed').addEventListener('click', () => { const words = crypto.getRandomValues(new Uint32Array(2)); $('seed').value = ((BigInt(words[0]) << 32n) | BigInt(words[1])).toString(); invalidate(); });
-source.addEventListener('input', () => { loadVersion++;pendingFile=null;$('source-size').textContent = size(encoder.encode(source.value).length); lines(source, $('source-lines')); invalidate(); });
+source.addEventListener('input', () => {
+  loadVersion++;
+  clearPendingFile();
+  importedBytes = null;
+  $('source-size').textContent = size(encoder.encode(source.value).length);
+  lines(source, $('source-lines'));
+  invalidate();
+});
 source.addEventListener('scroll', () => { $('source-lines').scrollTop = source.scrollTop; });
 output.addEventListener('scroll', () => { $('output-lines').scrollTop = output.scrollTop; });
 $('example').addEventListener('click', () => { source.value = example; filename = 'example.luau'; $('filename').textContent = filename; source.dispatchEvent(new Event('input')); source.focus(); });
@@ -132,31 +155,35 @@ $('file-input').addEventListener('change', async event => {
   const version=++loadVersion;
   if (busy) cancel();
   clearResult();
-  pendingFile={name:file.name};
+  pendingFile = { name: file.name };
+  $('obfuscate').disabled = true;
   try {
-    const bytes=new Uint8Array(await file.arrayBuffer());
-    if (version!==loadVersion) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (version !== loadVersion || !pendingFile) return;
+    let decoded;
     try {
-      const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-      filename=file.name;source.value=text;$('filename').textContent=filename;source.dispatchEvent(new Event('input'));
+      decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } catch {
       if (!worker) throw new Error('The browser engine is unavailable.');
-      pendingFile={name:file.name};message('Reading binary string bytes locally…');
-      worker.postMessage({type:'decode-source',id:version,bytes},[bytes.buffer]);
+      pendingFile.bytes = bytes;
+      message('Reading binary string bytes locally…');
+      worker.postMessage({ type: 'decode-source', id: version, bytes });
+      return;
     }
+    acceptFile(file.name, bytes, decoded);
   }
-  catch { if(version===loadVersion){pendingFile=null;message('Could not read this file.', true);} }
+  catch { if (version === loadVersion) { clearPendingFile(); message('Could not read this file.', true); } }
 });
 $('configuration').addEventListener('submit', event => {
   event.preventDefault(); if (!ready || busy || pendingFile) return;
   if (!source.value.trim()) { message('Paste code or load a file before obfuscating.', true); source.focus(); return; }
-  if (encoder.encode(source.value).length > 1024 * 1024) { message('Browser limit: 1 MiB. Use the CLI for this file.', true); return; }
+  if ((importedBytes?.length ?? encoder.encode(source.value).length) > 1024 * 1024) { message('Browser limit: 1 MiB. Use the CLI for this file.', true); return; }
   try {
     const options = settings($('preset').value, $('seed').value.trim(), $('pretty').checked);
     clearResult(); setBusy(true); message('Processing locally in your browser…');
-    worker.postMessage({ type: 'obfuscate', id: ++job, source: source.value, settings: options });
+    worker.postMessage({ type: 'obfuscate', id: ++job, source: importedBytes ? undefined : source.value, bytes: importedBytes, settings: options });
     timer = setTimeout(() => cancel('The 120-second limit was reached. Try a lighter preset or use the CLI.'), 120000);
-  } catch (error) { message(String(error), true); }
+  } catch (error) { setBusy(false); message(String(error), true); }
 });
 $('cancel').addEventListener('click', () => cancel());
 $('copy').addEventListener('click', async () => {

@@ -1,10 +1,21 @@
-<section class="page-heading site-container"><p class="eyebrow">YOUR WORKSPACE</p><h1>Obfuscate your script.</h1><p>Choose your settings. Transform your code. Keep everything local.</p></section>  <div class="playground-shell">
+<div class="dashboard-layout">
+  <aside class="dashboard-sidebar" aria-label="Workspace navigation">
+    <a class="dashboard-brand" href="./" aria-label="RealObfuscator dashboard"><img src="./icon.svg" alt="" width="34" height="34"><span>RealObfuscator</span></a>
+    <p class="dashboard-nav-label">WORKSPACE</p>
+    <nav aria-label="Workspace"><a class="active" href="#configuration" aria-current="location">Obfuscate</a><a href="#source-heading">Source editor</a><a href="#output-heading">Output</a><a href="#report-heading">Build report</a></nav>
+    <p class="dashboard-nav-label">RESOURCES</p>
+    <nav aria-label="Resources"><a href="https://github.com/linkoro57/RealObfuscator#readme" target="_blank" rel="noreferrer">Documentation</a><a href="https://github.com/linkoro57/RealObfuscator/issues" target="_blank" rel="noreferrer">Support</a></nav>
+    <div class="dashboard-sidebar-note"><span class="status-dot" aria-hidden="true"></span><strong>Private by design</strong><p>Builds run on your device. Your source stays in this browser.</p></div>
+  </aside>
+  <div class="dashboard-main">
+  <section class="page-heading dashboard-heading"><div><p class="eyebrow">REALOBFUSCATOR / WORKSPACE</p><h1>Obfuscate your script.</h1><p>Choose a profile, add your Luau source and build locally.</p></div><label class="theme-picker"><span class="sr-only">Color theme</span><select id="theme-select" aria-label="Color theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label></section>
+  <div class="playground-shell dashboard-shell">
   <header class="header">
-    <div class="brand"><img src="./icon.svg" alt="" width="38" height="38"><div><h2>RealObfuscator <span>Playground</span></h2><p>Your code. Your settings. In your browser.</p></div></div>
-    <nav aria-label="Links and actions"><a class="button quiet" href="https://github.com/linkoro57/RealObfuscator" target="_blank" rel="noreferrer">GitHub ↗</a><a class="button quiet docs-link" href="./docs.html" target="_blank" rel="noreferrer">Documentation ↗</a><button id="open-detector" class="button" type="button">Identify a script</button><button id="obfuscate" class="button primary" type="submit" form="configuration" disabled><span aria-hidden="true">▷</span> Obfuscate</button><button id="cancel" class="button danger" hidden>Cancel</button></nav>
+    <div class="brand"><div><h2>Build configuration</h2><p>Prepare your next Luau build.</p></div></div>
+    <nav aria-label="Links and actions"><button id="open-detector" class="button" type="button">Identify a script</button><button id="obfuscate" class="button primary" type="submit" form="configuration" disabled><span aria-hidden="true">▷</span> Obfuscate</button><button id="cancel" class="button danger" hidden>Cancel</button></nav>
   </header>
     <form id="configuration" class="toolbar">
-      <div class="field preset-field"><label for="preset">Preset</label><select id="preset"><option value="lightweight">Lightweight</option><option value="rename">Rename</option><option value="native">Native</option><option value="vm">Virtual machine</option><option value="compatible">Compatible</option><option value="hardened">Hardened (strict)</option></select></div>
+      <div class="field preset-field"><label for="preset">Preset</label><select id="preset"><option value="light">Light</option><option value="endorser">Endorser</option><option value="advanced">Advanced</option><option value="maximum">Maximum</option></select></div>
       <div class="field runtime-field"><label for="runtime">Target</label><input id="runtime" value="Luau / Roblox" readonly></div>
       <div class="field seed-field"><label for="seed">Seed <span class="muted">optional</span></label><div class="input-group"><input id="seed" inputmode="numeric" pattern="[0-9]*" placeholder="Random" autocomplete="off" aria-describedby="seed-help"><button id="random-seed" class="button icon-button" type="button" aria-label="Generate a seed">↻</button></div></div>
       <label class="format-control"><input id="pretty" type="checkbox"><span>Pretty output</span></label>
@@ -32,6 +43,8 @@
     </div>
     <footer class="page-footer"><span>RealObfuscator · Rust + WebAssembly</span><span>.lua and .luau files · Luau runtime · 1 MiB maximum</span><span><a href="./LICENSE">GPL-3.0-only</a> · <a href="./NOTICE.md">Attribution notices</a></span></footer>
   </div>
+  </div>
+</div>
   <dialog id="options-dialog" aria-labelledby="options-heading">
     <form method="dialog" class="dialog-header"><div><h2 id="options-heading">Advanced settings</h2><p>Settings override the selected preset.</p></div><button class="button icon-button" aria-label="Close settings">✕</button></form>
     <div class="dialog-body"><p class="options-help">Changing presets resets these settings. Incompatible combinations return an error before output is generated.</p><div id="options-fields"></div></div>

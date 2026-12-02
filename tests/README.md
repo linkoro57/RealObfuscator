@@ -19,7 +19,7 @@ Install the pinned interpreter with `python scripts/install_luau.py`.
 
 ## Luau interpreter
 
-The local Windows tools are at `tests/runtime/0.741/luau.exe` and `luau-compile.exe`. Runtime binaries are gitignored; a fresh checkout must install them separately from the [official Luau releases](https://github.com/luau-lang/luau/releases). The suite looks for `luau.exe` on Windows and `luau` on other systems, or accepts an explicit executable path:
+The local Windows tools are at `tests/runtime/0.748/luau.exe` and `luau-compile.exe`. Runtime binaries are gitignored; a fresh checkout must install them separately from the [official Luau releases](https://github.com/luau-lang/luau/releases). The suite looks for `luau.exe` on Windows and `luau` on other systems, or accepts an explicit executable path:
 
 ```powershell
 $env:LUAU_BIN = 'C:\tools\luau\luau.exe'

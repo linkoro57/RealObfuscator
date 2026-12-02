@@ -23,7 +23,7 @@ downloadable output. See [browser build and GitHub Pages deployment](docs/browse
 | Input | `.lua` and `.luau` files using supported Luau syntax; single files or directories |
 | Output runtime | Luau, including Roblox projects |
 | Processing | Local files; no hosted processing service required |
-| Default profile | Lightweight local renaming, encoded strings and minification |
+| Default profile | Light local renaming, encoded strings and minification |
 | Optional layers | Integer expressions, property indirection, control-flow dispatch and register-bytecode virtualization |
 
 ## What it does
@@ -42,8 +42,9 @@ and [limits](#limits) explain the tradeoffs.
 
 ## Build and run
 
-Install a stable Rust toolchain with Cargo and Git. Clone the source and run the
-included example; the first build may download Rust dependencies:
+Install a stable Rust toolchain with Cargo, Git and a C++ toolchain for the
+embedded Luau compiler. Clone the source and run the included example. The first
+build may download dependencies:
 
 ```sh
 git clone https://github.com/linkoro57/RealObfuscator.git
@@ -66,13 +67,13 @@ After installation, process your own scripts:
 realobfuscator script.luau
 
 # Native transformations, with a report of applied work
-realobfuscator script.luau --mode native --stats
+realobfuscator script.luau --mode advanced --stats
 
 # Function bytecode with maximum diversification and incremental decoding
-realobfuscator script.luau --mode vm --vm-hardening max --vm-rolling --vm-packed --stats
+realobfuscator script.luau --mode maximum --stats
 
 # Process a project into a separate directory
-realobfuscator src --output build --mode native
+realobfuscator src --output build --mode advanced
 ```
 
 You can also build without installing using `cargo build --release --locked`.
@@ -110,11 +111,10 @@ dependencies are separate network operations.
 
 ### Which profile should I start with?
 
-`lightweight` is the default. `native` adds source transformations; `vm` adds
-register-bytecode virtualization for supported constructs. `hardened` additionally
-binds string constants to VM prototypes and rejects uncovered cases. Compare
-[profile behavior](#profiles) and [benchmark results](docs/benchmark-results.md)
-against your workload before choosing more expensive layers.
+`light` is the default. `endorser` adds string and integer transformations,
+`advanced` adds native dispatch, and `maximum` virtualizes supported code and
+reports native fallbacks. Compare [profile behavior](#profiles) and the historical
+[benchmark results](docs/benchmark-results.md) against your workload.
 
 ### Does obfuscation make scripts impossible to deobfuscate?
 
@@ -127,19 +127,25 @@ valuable authoritative logic on the server.
 
 | Mode | Applied transformations |
 | --- | --- |
-| `rename` | Rename local bindings and parameters, preserve global/member names, minify. |
-| `lightweight` (default) | Rename plus a shuffled, deduplicated string pool and eager cached decoding. |
-| `native` | Rename, lazy string decoding with integrity checks, runtime integer expressions, property indirection, randomized control-flow dispatch and decoy handlers. |
-| `vm` | Register-bytecode compilation for supported chunks/functions; captured-variable cells; randomized physical records, operand layouts and opcode aliases; constant fusion; incremental decoding and record integrity. Remaining compatible statement regions use conservative dispatch. |
-| `hardened` | Maximal VM settings with instruction-linked, prototype-bound strings and strict chunk/function/string coverage; uncovered runtime strings fail before output is replaced. |
-| `compatible` | Maximal VM/literal settings where supported, with native function/chunk fallbacks and prototype-bound strings in those fallbacks. Stack/environment introspection stays native; coverage warnings remain visible. |
+| `light` (default) | Local renaming and a deduplicated string pool with eager decoding. |
+| `endorser` | On-demand string decoding, long string fragmentation, integrity checks and integer transformations. |
+| `advanced` | Endorser transformations plus property indirection and native control flow dispatch. |
+| `maximum` | Register VM with cached instruction decoding, prototype-bound strings and native fallbacks. |
+
+These four profiles keep Luau type declarations by default. Use `--strip-types`
+or the browser's advanced settings when type erasure is required. The CLI and browser
+compile the input and candidate output locally without executing either. If a
+candidate fails compilation or the transformation cannot handle a valid input,
+the engine tries lighter transformations and reports the fallback. It can return
+the original Luau with a warning when even the lighter transformations fail.
+Explicit strict coverage options still reject insufficient coverage.
 
 The register-bytecode backend supports main chunks and functions, captured-variable
 cells, shuffled instruction records, opcode aliases, fused operations, lazy
 constants and per-record integrity checks.
 
-Native and stronger profiles also fragment long strings before encoding. VM and
-hardened profiles scatter the VM table graph into shuffled columns and use sparse
+Endorser and stronger profiles also fragment long strings before encoding. Maximum
+scatters the VM table graph into shuffled columns and uses sparse
 prototype keys. These layers increase size and startup work; use
 `--no-split-strings` and `--no-vm-scatter` to compare their cost. See the
 [protection review](docs/protection-review.md) for the technique inventory,
@@ -151,7 +157,7 @@ Functions needing unsupported constructs retain their native bodies. Direct envi
 
 Callbacks nested in method arguments, including table constructors, use scope-aware capture rewriting. Each bridge invocation snapshots the required cell references so callbacks retained by a receiver keep the correct loop iteration and still share later writes. The complete method call remains native to preserve lookup and argument evaluation behavior; these bridges are not private bytecode.
 
-The main chunk is compiled after its child functions. A native fallback reason is reported when it cannot compile, and `--require-chunk-vm` can reject such an output. `--vm-functions-only` explicitly keeps main-chunk control flow native. Uncompiled chunks retain the earlier conservative backend: assignment, compound-assignment and call handlers contain transformed native Luau, while declarations and control transfers keep their scopes. A chunk containing only `return 1` can now compile to register bytecode. The register interpreter is **not the official Luau binary bytecode format**, and this is not a claim of complete virtualization for every Luau construct.
+The main chunk is compiled after its child functions. A native fallback reason is reported when it cannot compile, and `--require-chunk-vm` can reject such an output. `--vm-functions-only` keeps the main chunk in native Luau. If native dispatch is enabled with `--cff`, it can still transform eligible regions in a native fallback. The generated interpreter uses a private register instruction set.
 
 Native control-flow dispatch requires at least three consecutive compatible statements. Regions are capped at 128 statements to bound interpreter size; dispatch uses a diversified binary decision tree instead of scanning every handler. Dead-code density controls unreachable handlers inside these regions. Profiles describe enabled passes, and the statistics describe transformations actually applied.
 
@@ -159,13 +165,48 @@ Arithmetic predicates such as `(x*(x+1))%2==0` are algebraic identities, not a m
 
 ## Options
 
+### Source macros
+
+Add `--!ro:macros` before the first Luau statement to enable macros in a file.
+They work in all four profiles, in the CLI and in the browser.
+
+| Macro | Behavior |
+| --- | --- |
+| `RO_NO_VIRTUALIZE(function(...) ... end)` | Keeps the function and its nested functions in native Luau. Skips VM compilation and control flow dispatch for that body. Other enabled source transforms can still apply. |
+| `RO_OBFUSCATED` | Expands to `true` when processed by RealObfuscator. Direct `if` guards on this value discard inactive branches. |
+| `RO_LINE` | Expands to the 1-based line number in the source used by the engine. |
+| `RO_VERSION` | Expands to the RealObfuscator version as a string. |
+
+```luau
+--!ro:macros
+if not RO_OBFUSCATED then
+    RO_NO_VIRTUALIZE = function(callback) return callback end
+end
+
+local update = RO_NO_VIRTUALIZE(function(elapsed)
+    return elapsed * 60
+end)
+
+print(update(0.25))
+```
+
+The development shim lets the same script run in Studio before obfuscation.
+Macro names apply to unshadowed globals, so local variables and parameters with
+the same names still work. `--stats` and the browser report show expansion counts.
+`--require-function-vm` rejects explicit native regions as well as native fallbacks.
+
+For migration, the native function macro also recognizes `CTN_NO_VIRTUALIZE`,
+`LPH_NO_VIRTUALIZE` and `MV_OMIT`. Those aliases follow RealObfuscator's native
+function behavior. The same three prefixes also work for `*_OBFUSCATED` and
+`*_LINE`.
+
 Source optimization is opt-in in every profile. Enable **Optimize code** under
 Advanced settings on the website, set the library field `optimize_code = true`,
 or use the CLI:
 
 ```sh
-realobfuscator script.luau --mode vm --optimize --stats
-realobfuscator script.luau --mode compatible --optimize --stats
+realobfuscator script.luau --mode maximum --optimize --stats
+realobfuscator script.luau --mode advanced --optimize --stats
 realobfuscator script.luau --optimize --no-optimize  # last option wins
 ```
 
@@ -190,14 +231,11 @@ in VM constants and native bridge arguments. It does not guarantee resistance to
 an adapted extractor or runtime instrumentation:
 
 ```sh
-realobfuscator script.luau --mode hardened --stats
-realobfuscator script.luau --mode vm --vm-bound-strings --stats
-
-# Preserve native stack/environment behavior while binding all runtime strings.
-realobfuscator script.luau --mode compatible --stats
+realobfuscator script.luau --mode maximum --stats
+realobfuscator script.luau --mode maximum --vm-literal-programs --stats
 ```
 
-Use `compatible` when `getfenv`, `setfenv`, `debug` or other unsupported constructs
+Use `maximum` when `getfenv`, `setfenv`, `debug` or other unsupported constructs
 cause native fallbacks. It binds remaining native literals through a separate
 literal-only prototype, including interpolations and shorthand calls, without
 wrapping their surrounding functions. The report distinguishes
@@ -205,26 +243,25 @@ wrapping their surrounding functions. The report distinguishes
 functions/chunks. A script containing environment introspection may have zero
 compiled functions and still have all its runtime strings bound. This is partial
 virtualization with protected native literals; native code remains available to
-static analysis. Hardened retains strict coverage rather than switching profiles
-automatically.
+static analysis. Enable strict coverage explicitly if a fallback should fail the build.
 
 ```sh
 # Reproducible development build
-realobfuscator script.luau --mode native --seed 42 --stats
+realobfuscator script.luau --mode advanced --seed 42 --stats
 
 # VM payload and decoding variants
-realobfuscator script.luau --mode vm --vm-cached --vm-packed
-realobfuscator script.luau --mode vm --vm-rolling --vm-unpacked
+realobfuscator script.luau --mode maximum --vm-cached --vm-packed
+realobfuscator script.luau --mode maximum --vm-rolling --vm-unpacked
 
 # Require chunk and function compilation, with no whole-body fallbacks
-realobfuscator script.luau --mode vm --require-function-vm --require-chunk-vm --stats
+realobfuscator script.luau --mode maximum --require-function-vm --require-chunk-vm --stats
 
 # Compile functions while retaining the main chunk's native control flow
-realobfuscator script.luau --mode vm --vm-functions-only --stats
+realobfuscator script.luau --mode maximum --vm-functions-only --stats
 
 # Explicit speed / plaintext-cache tradeoff (VM mode disables string caching by default)
-realobfuscator script.luau --mode vm --string-cache --vm-cached
-realobfuscator script.luau --mode native --no-string-cache
+realobfuscator script.luau --mode maximum --string-cache --vm-cached
+realobfuscator script.luau --mode advanced --no-string-cache
 
 # Preserve type syntax or inspect formatted output
 realobfuscator script.luau --keep-types --pretty
@@ -237,7 +274,7 @@ realobfuscator --help-all
 
 Release builds use operating-system randomness. An explicit seed produces identical output across processes for the same input and configuration, and different source modules derive different random streams from that seed. Do not use fixed development seeds for diversified releases.
 
-`basic`, `client-max` and `max` emit respectively two, three and four opcode aliases per used register operation. Each compiled chunk/function receives a new physical record order, operand-word layout and encoding parameters. Packed mode uses per-record RLE when it reduces size, followed by 32-bit feedback encoding. Rolling mode decodes records as needed; cached mode decodes and retains the records for faster execution. Maximum hardening keeps constants in an invocation-local cache rather than a shared plaintext prototype cache. These choices have significant size and execution costs; lightweight remains the default profile.
+`basic`, `client-max` and `max` emit respectively two, three and four opcode aliases per used register operation. Each compiled chunk/function receives a new physical record order, operand-word layout and encoding parameters. Packed mode uses per-record RLE when it reduces size, followed by 32-bit feedback encoding. Rolling mode decodes records as needed. Maximum uses cached decoding by default for faster execution. The `max` VM setting keeps constants in an invocation-local cache. Light remains the default profile.
 
 Opcode aliases use distinct operand permutations. All five instruction words,
 including opcode and successor, receive additional rotate/XOR/add feedback tied
@@ -254,7 +291,7 @@ steps and decoding cost without providing literal confidentiality. See
 - File input preserves non-UTF-8 literal bytes through decimal escapes. Windows CRLF source, `\z` whitespace escapes and surrogate Unicode escapes are accepted. Invalid executable bytes return an error. The library exposes `decode_source_bytes` and `obfuscate_bytes_with_report` for byte input.
 - Property reads, writes and table keys can be redirected through encoded string constants. Colon method calls remain intact to preserve Roblox method behavior and single receiver evaluation. Method names and named function declarations may remain visible.
 - Integer transformations are restricted to exact unsigned 32-bit values. Fractional values and larger doubles retain their original values. Numeric keys and decoder functions are captured before source locals can shadow built-ins.
-- Type syntax is removed using AST nodes by default. `--keep-types` retains syntax outside replaced VM bodies and function signatures; type declarations in a candidate body can cause native fallback. Runtime transformations skip type functions. `--!native` and optimization directives in the original leading comments are retained. Output uses `--!nocheck` and `--!nolint`.
+- The presets retain Luau type syntax outside replaced VM bodies, including function signatures. Type declarations in a candidate body can trigger a native fallback. Runtime transformations skip type functions. Generated output uses `--!nocheck` and `--!nolint` and preserves leading `--!native` and optimization directives.
 - The optional `--wrap-in-iife` / library `wrap_in_iife` setting defaults to `false`. Enabling it isolates source locals from helper locals, adds a function frame and requires stripped types. Scripts using environment or stack introspection conservatively retain native functions; strict VM coverage rejects these fallbacks. Recursive `self:method()` declarations also retain native execution to preserve deep recursion. Native bridges and preserved typed signatures can still add frames.
 - Generated code is parsed again before writing. Files are written through unique, exclusively created temporary files; invalid input leaves existing output intact.
 
@@ -295,7 +332,7 @@ let config = ObfuscationConfig::default()
 The [architecture guide](docs/architecture.md) describes pass ordering, VM contracts,
 capture semantics and file publication invariants.
 
-Hardened also reconstructs bound literals through state-dependent instruction
+The optional literal-program setting reconstructs bound literals through state-dependent instruction
 programs. This increases static reconstruction work and output/runtime cost; it
 does not guarantee secrecy. See [autonomous static hardening](docs/static-hardening.md).
 
