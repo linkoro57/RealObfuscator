@@ -383,6 +383,41 @@ impl NodeProcessor for Handlers {
     }
 }
 
+fn cached_aliases(block: &Block, ctx: &Context) -> BTreeMap<u32, u32> {
+    for (_, expression) in locals(block) {
+        if !matches!(expression, Expression::Table(_)) {
+            continue;
+        }
+        let Some(Value::Table(table)) = ctx.eval(expression) else {
+            continue;
+        };
+        if table.len() < 4 {
+            continue;
+        }
+        let aliases: Option<BTreeMap<_, _>> = table
+            .iter()
+            .map(|(&alias, value)| {
+                let fields = value.table()?;
+                if fields.len() != 4 {
+                    return None;
+                }
+                let mut roles = [
+                    fields.get(&2)?.uint()?,
+                    fields.get(&3)?.uint()?,
+                    fields.get(&4)?.uint()?,
+                ];
+                roles.sort_unstable();
+                let logical = fields.get(&1)?.uint()?;
+                (roles == [1, 2, 3]).then_some((alias, logical))
+            })
+            .collect();
+        if let Some(aliases) = aliases {
+            return aliases;
+        }
+    }
+    BTreeMap::new()
+}
+
 fn prototypes(value: &Value, schema: Schema, out: &mut Vec<Value>, seen: &mut BTreeSet<usize>) {
     let Value::Table(table) = value else { return };
     if !seen.insert(std::rc::Rc::as_ptr(table) as usize) {
@@ -554,7 +589,13 @@ pub(super) fn records(prototype: &Value, schema: Schema) -> Option<Vec<[u32; 5]>
     Some(result)
 }
 
-fn inspect(prototype: &Value, ctx: &Context, handlers: &Handlers, result: &mut ResultSet) {
+fn inspect(
+    prototype: &Value,
+    ctx: &Context,
+    handlers: &Handlers,
+    aliases: &BTreeMap<u32, u32>,
+    result: &mut ResultSet,
+) {
     let schema = ctx.schema.unwrap();
     let Some(table) = prototype.table() else {
         return;
@@ -602,6 +643,7 @@ fn inspect(prototype: &Value, ctx: &Context, handlers: &Handlers, result: &mut R
             break;
         };
         pc = next;
+        let op = aliases.get(&op).copied().unwrap_or(op);
         let value = match handlers.0.get(&op) {
             Some(Op::Constant) => constants.get(&b).cloned(),
             Some(Op::Move) => registers.get(&b).cloned(),
@@ -690,13 +732,14 @@ pub fn extract_adapted(source: &str) -> Result<ResultSet, Box<dyn Error>> {
         if let Some((schema, mut runtime)) = runtime {
             let mut handlers = Handlers::default();
             DefaultVisitor::visit_block(&mut runtime, &mut handlers);
+            let aliases = cached_aliases(&block, &ctx);
             let mut found = Vec::new();
             let mut seen = BTreeSet::new();
             for value in ctx.bindings.values() {
                 prototypes(value, schema, &mut found, &mut seen);
             }
             for prototype in found {
-                inspect(&prototype, &ctx, &handlers, &mut result);
+                inspect(&prototype, &ctx, &handlers, &aliases, &mut result);
             }
         }
         result.recipe_steps = ctx.recipe_steps.get();
@@ -797,9 +840,12 @@ mod tests {
                 let source="return 'a sufficiently long literal whose fragments must be assembled in register order'";
                 let artifact = Obfuscator::new(config).obfuscate(source).unwrap();
                 let result = extract_adapted(&artifact).unwrap();
-                assert!(super::super::source_literals(source)
-                    .unwrap()
-                    .is_subset(&result.values));
+                let expected = super::super::source_literals(source).unwrap();
+                assert!(
+                    expected.is_subset(&result.values),
+                    "bound={bound} outer={outer} missing={:?}",
+                    expected.difference(&result.values).collect::<Vec<_>>()
+                );
                 assert_eq!(result.graphs, 0);
                 assert!(result.instructions > 0);
             }
