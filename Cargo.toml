@@ -14,11 +14,8 @@ categories = ["command-line-utilities"]
 darklua = "0.19.0"
 full_moon = { version = "2.2.0", features = ["roblox"] }
 getrandom = "0.3"
-
-[dependencies]
 stacker = "0.1.25"
 mlua = { version = "=0.12.3", features = ["luau"] }
-
 [workspace]
 default-members = ["."]
 resolver = "2"
@@ -40,5 +37,6 @@ harness = false
 lto = true
 codegen-units = 1
 strip = true
+
 
 
