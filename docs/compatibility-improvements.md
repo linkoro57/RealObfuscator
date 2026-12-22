@@ -22,7 +22,6 @@ expand into the format call. This fixes native/lightweight and VM string backend
 `vm_native_literal_prototypes` reports their number. They do not increment
 `vm_functions` or `vm_chunks`. Native fallback warnings remain visible, and
 Hardened continues to reject uncovered source bodies. The Compatible preset is
-available in the browser and exposes the native-string-binding toggle in advanced
 settings. Strict coverage errors now suggest the compatible alternative.
 
 `tests/native_literals.rs` compares original/generated Luau across recipe/envelope
@@ -41,7 +40,6 @@ inspectable, and the independent string extractor remains applicable.
   escapes before the Rust AST frontend can reject them. Literal backslashes in
   long strings and escaped backslashes remain untouched.
 - CLI byte input preserves raw non-UTF-8 strings, long strings and nested
-  interpolation. The browser worker exposes the same binary import conversion.
   Invalid bytes outside literals/comments return an error.
 - Numeric VM loops validate and convert string controls once, before iteration,
   using native Luau loop behavior. They preserve signed zero and bound evaluation
@@ -67,7 +65,6 @@ configurations: lightweight, native, rolling/packed VM, cached/unpacked VM,
 preserved types without renaming, and hardened. Individual regressions select
 applicable configurations; strict profiles are expected to reject native
 fallbacks. Existing runtime, CLI, bridge, benchmark and static extraction tests
-remain part of validation. Nine browser tests exercise the actual Wasm engine,
 including binary file imports and Windows escapes.
 
 An additional local comparison used 17 official Luau conformance fixtures from
@@ -109,3 +106,4 @@ regression suite with the pinned interpreter on Windows and Linux before deploy.
 The independent string extractor was adapted to the helper interface and VM
 factory layout. A format change alone must not be reported as extraction
 resistance; the [string audit limitations](string-audit.md) still apply.
+

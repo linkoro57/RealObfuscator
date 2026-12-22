@@ -97,7 +97,6 @@ realobfuscator script.luau --mode hardened --no-vm-literal-programs --stats
 realobfuscator script.luau --mode vm --vm-bound-strings --vm-literal-programs
 ```
 
-The library field and browser setting are `vm_literal_programs`. Bound strings,
 VM mode and integrity checks are required. `vm_literal_instructions` reports the
 actual number of recipe instructions added, not a security score.
 
@@ -124,6 +123,6 @@ of resistance. See [the measured string audit](string-audit.md) for results.
 
 Tests cover every byte, empty and partial words, repeated access, native method
 bridges, build seeds, packed/table payloads, rolling/cached decoding and incorrect
-factory indices/entry points. Existing runtime-equivalence and browser tests remain
 required. Client-side obfuscation cannot establish a minimum analyst recovery time
 or a guarantee that autonomous code is almost impossible to deobfuscate.
+

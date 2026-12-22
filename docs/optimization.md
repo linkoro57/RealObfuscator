@@ -1,7 +1,7 @@
 # Opt-in source optimization
 
 Enable `--optimize` in the CLI, `optimize_code = true` in `ObfuscationConfig`, or
-**Optimize code** under the website's Advanced settings. It is disabled by
+ It is disabled by
 default in every preset. `--no-optimize` disables it; the last CLI flag wins.
 Optimization and pretty/minified formatting are independent settings.
 
@@ -67,6 +67,7 @@ established. Raw samples and the probe script are in the ignored local directory
 VM, strict and compatible profiles. Cases cover scope/captures, side effects,
 conditional branches, continue, zero/multiple returns, varargs, metamethods,
 numeric boundaries, binary strings, protected type functions and strict guards.
-CLI and real-WASM browser tests check defaults, overrides, applied statistics and
+CLI tests check defaults, overrides, applied statistics and
 reduced VM instruction counts. These tests establish the checked behaviors,
 not compatibility with every possible script.
+

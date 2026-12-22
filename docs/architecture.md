@@ -128,7 +128,6 @@ Validation parses those fields once per obfuscation invocation; transformation
 passes consume the parsed values without string fallbacks. `validate()` uses the
 same rules, including rejecting line breaks in the build watermark.
 
-Malformed user input and invalid configuration return errors. The CLI and web
 worker compile candidates with a Luau compiler, without executing them, before
 publication. The public presets may retry with lighter settings on compilation
 failure, unless strict coverage is requested. Generated snippets
@@ -157,3 +156,4 @@ Their factories receive a decoder and context explicitly. Native bridge literals
 are moved into those same prototype factories before serialization; native
 interpolations remain conservatively uncovered. Strict coverage is checked before
 publishing output, and the decoder's interface name is preserved when renaming.
+

@@ -11,9 +11,6 @@ interpreter. See [compatibility and behavior](#compatibility-and-behavior).
 
 [Quick start](#build-and-run) | [Profiles](#profiles) | [FAQ](#frequently-asked-questions) | [Benchmarks](docs/benchmarks.md)
 
-The [browser playground](https://linkoro57.github.io/RealObfuscator/) runs the same
-Rust engine locally through WebAssembly, with file input, advanced settings and
-downloadable output. See [browser build and GitHub Pages deployment](docs/browser.md).
 
 | Project fact | Details |
 | --- | --- |
@@ -133,7 +130,6 @@ valuable authoritative logic on the server.
 | `maximum` | Register VM with cached instruction decoding, prototype-bound strings and native fallbacks. |
 
 These four profiles keep Luau type declarations by default. Use `--strip-types`
-or the browser's advanced settings when type erasure is required. The CLI and browser
 compile the input and candidate output locally without executing either. If a
 candidate fails compilation or the transformation cannot handle a valid input,
 the engine tries lighter transformations and reports the fallback. It can return
@@ -168,7 +164,6 @@ Arithmetic predicates such as `(x*(x+1))%2==0` are algebraic identities, not a m
 ### Source macros
 
 Add `--!ro:macros` before the first Luau statement to enable macros in a file.
-They work in all four profiles, in the CLI and in the browser.
 
 | Macro | Behavior |
 | --- | --- |
@@ -192,7 +187,7 @@ print(update(0.25))
 
 The development shim lets the same script run in Studio before obfuscation.
 Macro names apply to unshadowed globals, so local variables and parameters with
-the same names still work. `--stats` and the browser report show expansion counts.
+the same names still work. `--stats` report show expansion counts.
 `--require-function-vm` rejects explicit native regions as well as native fallbacks.
 
 For migration, the native function macro also recognizes `CTN_NO_VIRTUALIZE`,
@@ -201,7 +196,7 @@ function behavior. The same three prefixes also work for `*_OBFUSCATED` and
 `*_LINE`.
 
 Source optimization is opt-in in every profile. Enable **Optimize code** under
-Advanced settings on the website, set the library field `optimize_code = true`,
+set the library field `optimize_code = true`,
 or use the CLI:
 
 ```sh
@@ -385,7 +380,7 @@ There is no benchmark demonstrating superiority to Luraph, minimum reverse-engin
 ## License
 
 New outputs include an unobtrusive watermark inside a whitespace-valued string
-literal, independently of the visible attribution comment. The website's
+literal, independently of the visible attribution comment. The CLI's
 **Identify a script** tool accepts pasted code or a UTF-8 file (up to 8 MiB),
 parses it locally and distinguishes a matching embedded marker, a changed marker,
 a legacy header alone and no recognized evidence. Scripts are never executed or
@@ -399,3 +394,6 @@ request from GPL obligations when redistributing covered material. The GNU GPL
 text remains unmodified; no blanket ban on removing all output comments is added.
 
 [GNU General Public License v3.0](LICENSE). Third-party Rust dependencies retain their respective licenses.
+
+
+
